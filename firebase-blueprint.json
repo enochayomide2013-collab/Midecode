@@ -1201,6 +1201,18 @@
     "/mockInterviews/{interviewId}": {
       "schema": { "$ref": "#/entities/MockInterview" },
       "description": "Per-user completed timed mock coding interview sessions and scorecards."
+    },
+    "/peerReviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/PeerReviewSubmission" },
+      "description": "Community peer code review submissions for coding challenges."
+    },
+    "/peerReviews/{reviewId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PeerReviewComment" },
+      "description": "Inline line annotations and feedback on peer code reviews."
+    },
+    "/userCertifications/{certId}": {
+      "schema": { "$ref": "#/entities/UserCertification" },
+      "description": "Official verifiable skill certifications earned by passing capstone exams."
     }
   }
 }

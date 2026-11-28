@@ -1767,6 +1767,46 @@ service cloud.firestore {
       allow delete: if isValidId(battleId) && isSignedIn() && (resource.data.creatorId == request.auth.uid || isAdmin());
     }
 
+    // Community Peer Code Reviews
+    match /peerReviews/{reviewId} {
+      allow get: if isValidId(reviewId) && isSignedIn();
+      allow list: if isSignedIn();
+      allow create: if isValidId(reviewId) && isVerifiedCommunityActor() &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(reviewId) && isSignedIn() && (
+        existing().authorId == request.auth.uid ||
+        isAdmin() ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'status', 'likesCount', 'updatedAt'])
+      );
+      allow delete: if isValidId(reviewId) && isSignedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
+
+      match /comments/{commentId} {
+        allow get: if isValidId(reviewId) && isValidId(commentId) && isSignedIn();
+        allow list: if isValidId(reviewId) && isSignedIn();
+        allow create: if isValidId(reviewId) && isValidId(commentId) && isVerifiedCommunityActor() &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(reviewId) && isValidId(commentId) && isSignedIn() && (
+          existing().authorId == request.auth.uid ||
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['resolved'])
+        );
+        allow delete: if isValidId(reviewId) && isValidId(commentId) && isSignedIn() && (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+
+    // User Verified Certifications
+    match /userCertifications/{certId} {
+      allow get: if isValidId(certId) && isSignedIn();
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(certId) && isSignedIn() &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
     // Moderation Reports
     match /reports/{reportId} {
       allow get: if isValidId(reportId) && isSignedIn() && (resource == null || existing().reporterId == request.auth.uid || isAdmin());

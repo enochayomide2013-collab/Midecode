@@ -1,17 +1,24 @@
 import { useEffect, useState } from 'react';
 import {
+  Award,
   BookOpen,
   Bookmark,
   CheckCircle2,
+  Clock,
   Code2,
+  Compass,
+  ExternalLink,
   FlaskConical,
   FileText,
+  RotateCcw,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import { useMideo } from '../context/MideoContext';
 import { ACADEMY_COURSES } from '../data/academyData';
+import { CAPSTONE_EXAMS } from '../data/certificationsData';
 import {
   saveCourseProgress,
   toggleBookmark,
@@ -19,9 +26,12 @@ import {
   saveNote,
   deleteNote,
   recordDeveloperActivity,
+  listUserCertifications,
 } from '../services/dataService';
 import { extractReadableError } from '../services/firebase';
-import type { NoteItem } from '../types/mideocode';
+import type { NoteItem, UserCertification, CapstoneExam } from '../types/mideocode';
+import { CertificationModal } from '../components/CertificationModal';
+import { CapstoneExamRunner } from '../components/CapstoneExamRunner';
 
 export function AcademyView() {
   const {
@@ -50,6 +60,22 @@ export function AcademyView() {
   const [noteTitle, setNoteTitle] = useState('');
   const [noteBody, setNoteBody] = useState('');
   const [savingNote, setSavingNote] = useState(false);
+
+  // Certifications & Capstone state
+  const [academyTab, setAcademyTab] = useState<'courses' | 'certifications'>('courses');
+  const [certifications, setCertifications] = useState<UserCertification[]>([]);
+  const [, setLoadingCerts] = useState(false);
+  const [activeExam, setActiveExam] = useState<CapstoneExam | null>(null);
+  const [viewingCert, setViewingCert] = useState<UserCertification | null>(null);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    setLoadingCerts(true);
+    listUserCertifications(firebaseUser.uid)
+      .then((data) => setCertifications(data || []))
+      .catch(() => {})
+      .finally(() => setLoadingCerts(false));
+  }, [firebaseUser]);
 
   const course = ACADEMY_COURSES.find((c) => c.id === selectedCourseId) || ACADEMY_COURSES[0];
   const allLessons = course.modules.flatMap((m) => m.lessons);
@@ -216,30 +242,70 @@ export function AcademyView() {
 
   return (
     <div className="space-y-6">
-      {/* Course Catalog Filter Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Mideo Academy</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            Structured courses connected directly to Mideo IDE, Lab, Docs, and Mideo AI.
-          </p>
+      {/* Top Sub-Tab Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAcademyTab('courses')}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 ${
+              academyTab === 'courses'
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 dark:bg-[#0D1322] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <BookOpen className="w-4 h-4" />
+            Curriculum Courses
+          </button>
+          <button
+            type="button"
+            onClick={() => setAcademyTab('certifications')}
+            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 ${
+              academyTab === 'certifications'
+                ? 'bg-amber-600 text-white'
+                : 'bg-slate-100 dark:bg-[#0D1322] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Award className="w-4 h-4 text-amber-300" />
+            Skill Certifications &amp; Capstone Exams
+            {certifications.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                {certifications.length}
+              </span>
+            )}
+          </button>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              onClick={() => setCategoryFilter(cat)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                categoryFilter === cat
-                  ? 'bg-blue-600 text-white'
-                  : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {cat}
-            </button>
-          ))}
-        </div>
+
+        {academyTab === 'courses' && (
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategoryFilter(cat)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  categoryFilter === cat
+                    ? 'bg-blue-600 text-white'
+                    : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+
+      {academyTab === 'courses' ? (
+        <>
+          {/* Course Catalog Filter Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">Mideo Academy</h1>
+              <p className="text-sm text-slate-600 dark:text-slate-400">
+                Structured courses connected directly to Mideo IDE, Lab, Docs, and Mideo AI.
+              </p>
+            </div>
+          </div>
 
       {/* Course Selector Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -668,6 +734,234 @@ export function AcademyView() {
           </section>
         </div>
       </div>
+    </>
+  ) : (
+    /* Skill Certifications & Capstone Exams View */
+    <div className="space-y-8">
+      {/* Overview Banner */}
+      <div className="rounded-2xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-indigo-500/5 to-blue-500/10 p-6 sm:p-8 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                MideoCode Official Certification Program
+              </span>
+              <span className="text-xs text-slate-500 font-mono">Industry Validated</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+              Demonstrate Technical Mastery with Cryptographic Capstone Credentials
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              Earn cryptographically authenticated digital certificates to showcase your engineering capabilities. Each certification requires completing a timed 20-minute examination combining complex architectural scenario questions with a practical algorithmic implementation challenge verified against automated test suites.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap sm:flex-col gap-3 shrink-0">
+            <div className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#080D1A] border border-amber-500/30 text-center">
+              <p className="text-xs text-slate-500">Passing Score</p>
+              <p className="text-lg font-bold text-amber-500 font-mono">75% or Higher</p>
+            </div>
+            <div className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
+              <p className="text-xs text-slate-500">Assessment Format</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Theory + Live Code</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* User's Earned Credentials Showcase */}
+      {certifications.length > 0 && (
+        <div className="space-y-4 p-5 sm:p-6 rounded-2xl border border-amber-500/30 bg-white dark:bg-[#0D1322]">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Award className="w-4 h-4 text-amber-500" />
+                Your Verified Credentials ({certifications.length})
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Authenticated on the MideoCode Cloud Registry with verifiable security hashes.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {certifications.map((cert) => (
+              <div
+                key={cert.id}
+                className="p-4 rounded-xl border border-amber-500/30 bg-amber-500/5 dark:bg-amber-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] uppercase font-bold text-amber-600 dark:text-amber-400 font-mono">
+                      {cert.verificationCode}
+                    </span>
+                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                      {cert.grade} · {cert.scorePct}%
+                    </span>
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {cert.examTitle}
+                  </h4>
+                  <p className="text-[11px] text-slate-500 font-mono">Issued: {cert.issueDate}</p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setViewingCert(cert)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer shrink-0 shadow-sm transition-colors"
+                >
+                  <Award className="w-3.5 h-3.5" />
+                  View Certificate
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Capstone Exams Catalog */}
+      <div className="space-y-4">
+        <div>
+          <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+            Available Industry Capstone Certifications
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Select an examination to initiate your 20-minute timed evaluation session.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {CAPSTONE_EXAMS.map((exam) => {
+            const earnedCert = certifications.find((c) => c.examId === exam.id);
+            return (
+              <div
+                key={exam.id}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] p-6 flex flex-col justify-between space-y-5 hover:border-slate-400 dark:hover:border-slate-700 transition-all shadow-sm"
+              >
+                <div className="space-y-4">
+                  {/* Top Category & Status */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      {exam.category}
+                    </span>
+                    {earnedCert ? (
+                      <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-500 border border-emerald-500/30 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Certified ({earnedCert.grade})
+                      </span>
+                    ) : (
+                      <span className="text-xs font-mono text-slate-500 flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" />
+                        {exam.timeLimitMinutes} mins
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Title & Description */}
+                  <div>
+                    <h4 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                      {exam.title}
+                    </h4>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
+                      {exam.description}
+                    </p>
+                  </div>
+
+                  {/* Format Specs */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400 p-3 rounded-xl bg-slate-50 dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800">
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">THEORY QUESTIONS</span>
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {exam.questions.length} Architectural Scenarios
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">PRACTICAL CHALLENGE</span>
+                      <span className="font-semibold text-slate-900 dark:text-white uppercase">
+                        {exam.challenge.language} Implementation
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Competencies */}
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Core Competencies Evaluated
+                    </p>
+                    <div className="space-y-1">
+                      {exam.competencies.map((comp, idx) => (
+                        <div
+                          key={idx}
+                          className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                          <span className="truncate">{comp}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Action Buttons */}
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                  {earnedCert ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setViewingCert(earnedCert)}
+                        className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 shadow-sm cursor-pointer transition-colors"
+                      >
+                        <Award className="w-4 h-4" />
+                        View Official Certificate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveExam(exam)}
+                        className="py-2.5 px-3 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        Retake
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveExam(exam)}
+                      className="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer transition-colors"
+                    >
+                      <Award className="w-4 h-4 text-amber-300" />
+                      Begin Capstone Examination
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
     </div>
+  )}
+
+  {/* Active Exam Runner Modal */}
+  {activeExam && (
+    <CapstoneExamRunner
+      exam={activeExam}
+      onClose={() => setActiveExam(null)}
+      onPassed={(cert) => {
+        setActiveExam(null);
+        setCertifications((prev) => [cert, ...prev.filter((c) => c.examId !== cert.examId)]);
+        setViewingCert(cert);
+      }}
+    />
+  )}
+
+  {/* Digital Certificate Viewer Modal */}
+  {viewingCert && (
+    <CertificationModal
+      certification={viewingCert}
+      onClose={() => setViewingCert(null)}
+    />
+  )}
+</div>
   );
 }

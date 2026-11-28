@@ -1830,4 +1830,91 @@ export interface VersusBattle {
   updatedAt: unknown;
 }
 
+// ---------------------------------------------------------------------------
+// 9. Community Peer Code Review Types
+// ---------------------------------------------------------------------------
+export type PeerReviewStatus = 'open' | 'reviewed' | 'resolved';
+
+export interface PeerReviewSubmission {
+  id: string;
+  challengeId: string;
+  challengeTitle: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  language: string;
+  authorId: string;
+  authorName: string;
+  authorPhotoURL?: string;
+  code: string;
+  title: string;
+  description: string;
+  status: PeerReviewStatus;
+  commentsCount: number;
+  likesCount: number;
+  createdAt: unknown;
+  updatedAt: unknown;
+}
+
+export interface PeerReviewComment {
+  id: string;
+  reviewId: string;
+  authorId: string;
+  authorName: string;
+  authorPhotoURL?: string;
+  lineNumber: number; // 0 for general review, 1+ for specific line
+  body: string;
+  suggestedCode?: string;
+  resolved: boolean;
+  createdAt: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Skill Certification & Capstone Exam Types
+// ---------------------------------------------------------------------------
+export interface CapstoneExamQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  topic: string;
+}
+
+export interface CapstoneExamChallenge {
+  id: string;
+  title: string;
+  problemStatement: string;
+  language: 'javascript' | 'python';
+  starterCode: string;
+  testCases: { input: string; expected: string; description: string }[];
+}
+
+export interface CapstoneExam {
+  id: string;
+  title: string;
+  category: string;
+  description: string;
+  timeLimitMinutes: number;
+  passingScorePct: number;
+  badgeIcon: string;
+  badgeColor: string;
+  competencies: string[];
+  questions: CapstoneExamQuestion[];
+  challenge: CapstoneExamChallenge;
+}
+
+export interface UserCertification {
+  id: string; // e.g. MIDEO-CERT-2026-XXXX
+  userId: string;
+  userName: string;
+  examId: string;
+  examTitle: string;
+  category: string;
+  scorePct: number;
+  grade: 'Pass' | 'Distinction' | 'High Honors';
+  competencies: string[];
+  issueDate: string;
+  verificationCode: string;
+  createdAt: unknown;
+}
+
 

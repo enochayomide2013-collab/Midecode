@@ -1,21 +1,30 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
+  Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
+  Code2,
+  Copy,
+  CornerDownRight,
+  Filter,
   Flag,
+  GitPullRequest,
   Heart,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
   MailCheck,
   Megaphone,
+  MessageCircle,
   MessageSquare,
   Play,
   Plus,
   Search,
   Send,
   ShieldCheck,
+  Sparkles,
   Swords,
   Trash2,
   Trophy,
@@ -24,17 +33,24 @@ import {
 } from 'lucide-react';
 import { useMideo } from '../context/MideoContext';
 import {
+  addPeerReviewComment,
   addPostComment,
   awardVerifiedXp,
   createCommunityPost,
+  createPeerReviewSubmission,
   createVersusBattle,
   joinVersusBattle,
   likeCommunityPost,
+  likePeerReview,
   listCommunityPosts,
+  listPeerReviewComments,
+  listPeerReviews,
   listPostComments,
   listVersusBattles,
   submitModerationReport,
   toggleBookmark,
+  togglePeerReviewCommentResolved,
+  updatePeerReviewStatus,
   updateVersusProgress,
 } from '../services/dataService';
 import { CHALLENGES } from '../data/challengesData';
@@ -48,7 +64,15 @@ import {
   type UploadedCommunityMediaResult,
 } from '../services/rescueService';
 import { resendVerificationEmailReal } from '../services/authService';
-import type { CommunityComment, CommunityPost, ModerationReport, VersusBattle } from '../types/mideocode';
+import type {
+  CommunityComment,
+  CommunityPost,
+  ModerationReport,
+  PeerReviewComment,
+  PeerReviewStatus,
+  PeerReviewSubmission,
+  VersusBattle,
+} from '../types/mideocode';
 
 const CATEGORIES: { id: 'all' | CommunityPost['category']; label: string }[] = [
   { id: 'all', label: 'All Posts' },
@@ -101,8 +125,8 @@ export function CommunityView() {
   const [submittingReport, setSubmittingReport] = useState(false);
   const [verifying, setVerifying] = useState(false);
 
-  // Versus mode state
-  const [communityTab, setCommunityTab] = useState<'feed' | 'versus'>('feed');
+  // Versus & Code Review mode state
+  const [communityTab, setCommunityTab] = useState<'feed' | 'versus' | 'reviews'>('feed');
   const [battles, setBattles] = useState<VersusBattle[]>([]);
   const [loadingBattles, setLoadingBattles] = useState(false);
   const [activeBattle, setActiveBattle] = useState<VersusBattle | null>(null);
@@ -210,12 +234,202 @@ export function CommunityView() {
         await awardVerifiedXp(firebaseUser.uid, 'challenge', activeBattle.challengeId, `Won Versus Match: ${activeBattle.challengeTitle}`);
         notify('success', 'Victory! All tests passed and XP awarded.');
       }
-      loadBattles();
     } catch (err) {
       notify('error', 'Test evaluation failed.');
     } finally {
       setRunningBattleTests(false);
     }
+  };
+
+  // Peer Code Review state
+  const [reviews, setReviews] = useState<PeerReviewSubmission[]>([]);
+  const [loadingReviews, setLoadingReviews] = useState(false);
+  const [selectedReview, setSelectedReview] = useState<PeerReviewSubmission | null>(null);
+  const [reviewComments, setReviewComments] = useState<PeerReviewComment[]>([]);
+  const [loadingReviewComments, setLoadingReviewComments] = useState(false);
+  const [activeLineCommentForm, setActiveLineCommentForm] = useState<number | null>(null);
+  const [newLineCommentText, setNewLineCommentText] = useState('');
+  const [newLineSuggestedCode, setNewLineSuggestedCode] = useState('');
+  const [showSuggestCodeInput, setShowSuggestCodeInput] = useState(false);
+  const [submittingLineComment, setSubmittingLineComment] = useState(false);
+  const [reviewFilterStatus, setReviewFilterStatus] = useState<'all' | 'open' | 'reviewed' | 'resolved'>('all');
+  const [reviewFilterChallenge, setReviewFilterChallenge] = useState<string>('all');
+  const [createReviewModalOpen, setCreateReviewModalOpen] = useState(false);
+  const [newReviewChallengeId, setNewReviewChallengeId] = useState(CHALLENGES[0].id);
+  const [newReviewLang, setNewReviewLang] = useState<'javascript' | 'python'>('javascript');
+  const [newReviewTitle, setNewReviewTitle] = useState('');
+  const [newReviewDescription, setNewReviewDescription] = useState('');
+  const [newReviewCode, setNewReviewCode] = useState(CHALLENGES[0].starterCode.javascript);
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [copiedSuggestionId, setCopiedSuggestionId] = useState<string | null>(null);
+  const [likedReviewIds, setLikedReviewIds] = useState<Record<string, boolean>>({});
+
+  const loadReviews = async () => {
+    setLoadingReviews(true);
+    try {
+      const data = await listPeerReviews(reviewFilterChallenge !== 'all' ? reviewFilterChallenge : undefined);
+      setReviews(data);
+    } catch (err) {
+      notify('error', 'Unable to load peer code reviews.');
+    } finally {
+      setLoadingReviews(false);
+    }
+  };
+
+  useEffect(() => {
+    if (firebaseUser && communityTab === 'reviews') {
+      loadReviews();
+    }
+  }, [firebaseUser, communityTab, reviewFilterChallenge]);
+
+  useEffect(() => {
+    if (!selectedReview) {
+      setReviewComments([]);
+      return;
+    }
+    setLoadingReviewComments(true);
+    listPeerReviewComments(selectedReview.id)
+      .then(setReviewComments)
+      .catch(() => setReviewComments([]))
+      .finally(() => setLoadingReviewComments(false));
+  }, [selectedReview?.id]);
+
+  const handleCreateReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !profile) return;
+    if (!isVerifiedActor) {
+      notify('error', 'Please verify your email address to submit challenges for peer review.');
+      return;
+    }
+    if (newReviewTitle.trim().length < 3 || newReviewDescription.trim().length < 5) {
+      notify('error', 'Please enter a clear title (min 3 chars) and review description (min 5 chars).');
+      return;
+    }
+    if (!newReviewCode.trim()) {
+      notify('error', 'Please paste your solution code to review.');
+      return;
+    }
+    const challenge = CHALLENGES.find((c) => c.id === newReviewChallengeId) || CHALLENGES[0];
+    setSubmittingReview(true);
+    try {
+      const created = await createPeerReviewSubmission(
+        firebaseUser.uid,
+        profile.displayName,
+        profile.photoURL,
+        {
+          challengeId: challenge.id,
+          challengeTitle: challenge.title,
+          difficulty: challenge.difficulty,
+          language: newReviewLang,
+          title: newReviewTitle,
+          description: newReviewDescription,
+          code: newReviewCode,
+        },
+      );
+      setReviews((prev) => [created, ...prev]);
+      setSelectedReview(created);
+      setCreateReviewModalOpen(false);
+      setNewReviewTitle('');
+      setNewReviewDescription('');
+      notify('success', 'Challenge submitted for community peer review!');
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not submit review.');
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
+  const handleAddLineComment = async (e: React.FormEvent, lineNumber: number) => {
+    e.preventDefault();
+    if (!selectedReview || !firebaseUser || !profile) return;
+    if (!isVerifiedActor) {
+      notify('error', 'Please verify your email address to leave review comments.');
+      return;
+    }
+    if (!newLineCommentText.trim()) return;
+    setSubmittingLineComment(true);
+    try {
+      const created = await addPeerReviewComment(
+        selectedReview.id,
+        firebaseUser.uid,
+        profile.displayName,
+        profile.photoURL,
+        lineNumber,
+        newLineCommentText,
+        showSuggestCodeInput && newLineSuggestedCode.trim() ? newLineSuggestedCode.trim() : undefined,
+      );
+      setReviewComments((prev) => [...prev, created]);
+      setSelectedReview((prev) =>
+        prev
+          ? {
+              ...prev,
+              commentsCount: prev.commentsCount + 1,
+              status: prev.status === 'open' ? 'reviewed' : prev.status,
+            }
+          : null,
+      );
+      setNewLineCommentText('');
+      setNewLineSuggestedCode('');
+      setShowSuggestCodeInput(false);
+      setActiveLineCommentForm(null);
+      notify('success', lineNumber === 0 ? 'General review comment added.' : `Line ${lineNumber} review comment added.`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not post review comment.');
+    } finally {
+      setSubmittingLineComment(false);
+    }
+  };
+
+  const handleToggleResolveComment = async (commentId: string, currentResolved: boolean) => {
+    if (!selectedReview) return;
+    try {
+      await togglePeerReviewCommentResolved(selectedReview.id, commentId, !currentResolved);
+      setReviewComments((prev) =>
+        prev.map((c) => (c.id === commentId ? { ...c, resolved: !currentResolved } : c)),
+      );
+      notify('info', !currentResolved ? 'Comment thread marked as resolved.' : 'Comment thread reopened.');
+    } catch (err) {
+      notify('error', 'Failed to update comment status.');
+    }
+  };
+
+  const handleUpdateReviewStatus = async (status: PeerReviewStatus) => {
+    if (!selectedReview) return;
+    try {
+      await updatePeerReviewStatus(selectedReview.id, status);
+      setSelectedReview((prev) => (prev ? { ...prev, status } : null));
+      setReviews((prev) => prev.map((r) => (r.id === selectedReview.id ? { ...r, status } : r)));
+      notify('success', `Review marked as ${status}.`);
+    } catch (err) {
+      notify('error', 'Could not update review status.');
+    }
+  };
+
+  const handleLikeReview = async (review: PeerReviewSubmission) => {
+    if (!isVerifiedActor) {
+      notify('info', 'Verify your email to upvote reviews.');
+      return;
+    }
+    if (likedReviewIds[review.id]) return;
+    try {
+      await likePeerReview(review.id, review.likesCount);
+      setLikedReviewIds((prev) => ({ ...prev, [review.id]: true }));
+      setReviews((prev) =>
+        prev.map((r) => (r.id === review.id ? { ...r, likesCount: r.likesCount + 1 } : r)),
+      );
+      if (selectedReview?.id === review.id) {
+        setSelectedReview({ ...review, likesCount: review.likesCount + 1 });
+      }
+    } catch (err) {
+      notify('error', 'Could not upvote review.');
+    }
+  };
+
+  const handleCopySuggestion = (text: string, commentId: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedSuggestionId(commentId);
+    notify('info', 'Suggested code copied to clipboard!');
+    setTimeout(() => setCopiedSuggestionId(null), 2500);
   };
 
   const isVerifiedActor = Boolean(firebaseUser && firebaseUser.emailVerified);
@@ -443,6 +657,35 @@ export function CommunityView() {
     }
   };
 
+  const codeLines = useMemo(() => {
+    if (!selectedReview) return [];
+    return selectedReview.code.split('\n');
+  }, [selectedReview?.code]);
+
+  const commentsByLine = useMemo(() => {
+    const map = new Map<number, PeerReviewComment[]>();
+    for (const c of reviewComments) {
+      if (c.lineNumber > 0) {
+        const list = map.get(c.lineNumber) || [];
+        list.push(c);
+        map.set(c.lineNumber, list);
+      }
+    }
+    return map;
+  }, [reviewComments]);
+
+  const generalComments = useMemo(() => {
+    return reviewComments.filter((c) => c.lineNumber === 0);
+  }, [reviewComments]);
+
+  const filteredReviews = useMemo(() => {
+    return reviews.filter((r) => {
+      if (reviewFilterStatus !== 'all' && r.status !== reviewFilterStatus) return false;
+      if (reviewFilterChallenge !== 'all' && r.challengeId !== reviewFilterChallenge) return false;
+      return true;
+    });
+  }, [reviews, reviewFilterStatus, reviewFilterChallenge]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -490,6 +733,20 @@ export function CommunityView() {
         >
           <Swords className="w-4 h-4 text-rose-400" />
           Versus Battles (1v1 Live)
+        </button>
+        <button
+          onClick={() => {
+            setCommunityTab('reviews');
+            loadReviews();
+          }}
+          className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-2 ${
+            communityTab === 'reviews'
+              ? 'bg-indigo-600 text-white'
+              : 'bg-slate-100 dark:bg-[#0D1322] text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Code2 className="w-4 h-4 text-indigo-400" />
+          Code Reviews & Peer Feedback
         </button>
       </div>
 
@@ -802,6 +1059,734 @@ export function CommunityView() {
               </div>
             );
           })()}
+        </div>
+      ) : communityTab === 'reviews' ? (
+        <div className="space-y-6">
+          {/* Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <Code2 className="w-5 h-5 text-indigo-500" />
+                Peer Code Reviews &amp; Inline Feedback
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Submit completed coding challenges for community feedback, leave comments on specific lines, and suggest code improvements.
+              </p>
+            </div>
+            <button
+              onClick={() => {
+                setNewReviewCode(CHALLENGES[0].starterCode[newReviewLang] || CHALLENGES[0].starterCode.javascript || '');
+                setCreateReviewModalOpen(true);
+              }}
+              disabled={!isVerifiedActor}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm"
+            >
+              <GitPullRequest className="w-4 h-4" />
+              Submit Challenge for Review
+            </button>
+          </div>
+
+          {selectedReview ? (
+            /* Selected Peer Review Detailed Inspector */
+            <div className="space-y-6">
+              {/* Top Bar Navigation & Actions */}
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedReview(null);
+                      setActiveLineCommentForm(null);
+                    }}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    ← All Reviews
+                  </button>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 uppercase tracking-wider">
+                        {selectedReview.challengeTitle}
+                      </span>
+                      <span className="text-[11px] text-slate-500 font-mono uppercase">
+                        {selectedReview.language}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                          selectedReview.status === 'resolved'
+                            ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            : selectedReview.status === 'reviewed'
+                            ? 'bg-blue-500/15 text-blue-400 border border-blue-500/30'
+                            : 'bg-amber-500/15 text-amber-400 border border-amber-500/30'
+                        }`}
+                      >
+                        {selectedReview.status === 'resolved'
+                          ? 'Resolved'
+                          : selectedReview.status === 'reviewed'
+                          ? 'Reviewed'
+                          : 'Open for Review'}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white mt-1">
+                      {selectedReview.title}
+                    </h3>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleLikeReview(selectedReview)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer ${
+                      likedReviewIds[selectedReview.id]
+                        ? 'border-rose-500 text-rose-500 bg-rose-500/10'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-rose-500 hover:text-rose-400'
+                    }`}
+                  >
+                    <Heart className="w-3.5 h-3.5" />
+                    <span>{selectedReview.likesCount}</span>
+                  </button>
+
+                  {(firebaseUser?.uid === selectedReview.authorId || isAdminActor) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleUpdateReviewStatus(
+                          selectedReview.status === 'resolved' ? 'open' : 'resolved',
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 cursor-pointer"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      {selectedReview.status === 'resolved' ? 'Reopen for Review' : 'Mark as Resolved'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Author Note / Specific Questions */}
+              <div className="p-4 rounded-xl border border-indigo-500/20 bg-indigo-950/10 text-xs space-y-1.5">
+                <div className="flex items-center justify-between text-indigo-400 font-semibold">
+                  <span>Author Note &amp; Review Goals — by {selectedReview.authorName}:</span>
+                  <span className="text-[11px] text-slate-400 font-normal">
+                    {reviewComments.length} total comment{reviewComments.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <p className="text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
+                  {selectedReview.description}
+                </p>
+              </div>
+
+              {/* Hint Bar */}
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#070b14] flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                <span className="flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                  <span>
+                    Hover over any line number and click <strong className="text-indigo-400 font-bold">+</strong> to leave inline feedback or suggest code changes.
+                  </span>
+                </span>
+                <span className="text-[11px] font-mono text-slate-500 hidden sm:inline">
+                  {codeLines.length} lines of code
+                </span>
+              </div>
+
+              {/* Numbered Code Surface & Inline Line Annotations */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#070b14] overflow-hidden shadow-xl">
+                <div className="px-4 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-indigo-400 font-semibold">
+                      solution.{selectedReview.language === 'python' ? 'py' : 'js'}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-400 text-[11px]">
+                      Submitted by {selectedReview.authorName}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(selectedReview.code);
+                      notify('info', 'Full solution code copied to clipboard!');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    Copy Code
+                  </button>
+                </div>
+
+                <div className="py-2 overflow-x-auto divide-y divide-slate-900/50">
+                  {codeLines.map((lineText, idx) => {
+                    const lineNum = idx + 1;
+                    const lineComments = commentsByLine.get(lineNum) || [];
+                    const isFormOpen = activeLineCommentForm === lineNum;
+                    const hasComments = lineComments.length > 0;
+
+                    return (
+                      <div key={lineNum} className="group/line font-mono text-xs">
+                        {/* The Code Line Row */}
+                        <div
+                          className={`flex items-start hover:bg-slate-800/40 transition-colors ${
+                            hasComments ? 'bg-indigo-950/25' : ''
+                          } ${isFormOpen ? 'bg-indigo-950/40 border-l-2 border-indigo-500' : ''}`}
+                        >
+                          {/* Line Gutter with Line Number & Add-Comment Button */}
+                          <div className="w-14 shrink-0 px-2 py-1 text-right text-slate-500 select-none flex items-center justify-end gap-1.5 border-r border-slate-800/80 bg-slate-900/60">
+                            <span className="text-[11px] tabular-nums">{lineNum}</span>
+                            <button
+                              type="button"
+                              title={`Comment on line ${lineNum}`}
+                              onClick={() => {
+                                setActiveLineCommentForm(isFormOpen ? null : lineNum);
+                                setNewLineCommentText('');
+                                setNewLineSuggestedCode(lineText.trim());
+                                setShowSuggestCodeInput(false);
+                              }}
+                              className={`w-4 h-4 rounded flex items-center justify-center text-xs transition-opacity cursor-pointer ${
+                                isFormOpen
+                                  ? 'bg-indigo-600 text-white opacity-100'
+                                  : 'opacity-0 group-hover/line:opacity-100 hover:bg-indigo-600 hover:text-white text-slate-300'
+                              }`}
+                            >
+                              +
+                            </button>
+                          </div>
+
+                          {/* Line Text */}
+                          <div className="flex-1 px-4 py-1 text-slate-200 overflow-x-auto whitespace-pre">
+                            {lineText || ' '}
+                          </div>
+
+                          {/* Indicator Badge if line has comments */}
+                          {hasComments && (
+                            <div className="px-3 py-1 shrink-0 flex items-center gap-1 text-[11px] font-sans font-semibold text-indigo-400">
+                              <MessageCircle className="w-3.5 h-3.5" />
+                              <span>{lineComments.length}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Thread of Comments on this Line */}
+                        {hasComments && (
+                          <div className="ml-14 my-2 p-3.5 rounded-xl border border-indigo-500/30 bg-slate-900/95 font-sans space-y-3.5 shadow-md">
+                            <div className="flex items-center justify-between text-xs text-indigo-400 font-semibold border-b border-slate-800 pb-2">
+                              <span>Line {lineNum} Discussion ({lineComments.length})</span>
+                              <span className="text-[11px] text-slate-500">
+                                {lineComments.filter((c) => c.resolved).length} resolved
+                              </span>
+                            </div>
+
+                            {lineComments.map((comment) => (
+                              <div
+                                key={comment.id}
+                                className="space-y-2 border-b border-slate-800/80 pb-3 last:border-0 last:pb-0"
+                              >
+                                <div className="flex items-center justify-between text-xs">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-slate-200">
+                                      {comment.authorName}
+                                    </span>
+                                    {comment.resolved ? (
+                                      <span className="inline-flex items-center gap-1 text-[10px] text-emerald-400 bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-800/80">
+                                        <Check className="w-3 h-3" /> Resolved
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] text-amber-400 bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-800/60">
+                                        Pending feedback
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {(firebaseUser?.uid === selectedReview.authorId ||
+                                    firebaseUser?.uid === comment.authorId ||
+                                    isAdminActor) && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleResolveComment(comment.id, comment.resolved)
+                                      }
+                                      className="text-[11px] text-slate-400 hover:text-indigo-300 underline cursor-pointer"
+                                    >
+                                      {comment.resolved ? 'Reopen Thread' : 'Mark Resolved'}
+                                    </button>
+                                  )}
+                                </div>
+
+                                <p className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
+                                  {comment.body}
+                                </p>
+
+                                {/* Suggested Code Replacement Diff */}
+                                {comment.suggestedCode && (
+                                  <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950 overflow-hidden font-mono text-xs">
+                                    <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
+                                      <span className="font-semibold text-emerald-400">
+                                        Suggested Code Replacement
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleCopySuggestion(comment.suggestedCode!, comment.id)
+                                        }
+                                        className="inline-flex items-center gap-1 text-indigo-400 hover:text-indigo-300 cursor-pointer"
+                                      >
+                                        {copiedSuggestionId === comment.id ? (
+                                          <Check className="w-3 h-3 text-emerald-400" />
+                                        ) : (
+                                          <Copy className="w-3 h-3" />
+                                        )}
+                                        <span>
+                                          {copiedSuggestionId === comment.id
+                                            ? 'Copied!'
+                                            : 'Copy Suggestion'}
+                                        </span>
+                                      </button>
+                                    </div>
+                                    <div className="p-2.5 space-y-1">
+                                      <div className="bg-red-950/40 text-red-300 px-2.5 py-1 rounded border-l-2 border-red-500 whitespace-pre overflow-x-auto">
+                                        <span className="text-red-500 mr-2 select-none font-bold">-</span>
+                                        {lineText}
+                                      </div>
+                                      <div className="bg-emerald-950/40 text-emerald-300 px-2.5 py-1 rounded border-l-2 border-emerald-500 whitespace-pre overflow-x-auto">
+                                        <span className="text-emerald-500 mr-2 select-none font-bold">+</span>
+                                        {comment.suggestedCode}
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+
+                            {/* Reply button on line */}
+                            {!isFormOpen && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveLineCommentForm(lineNum);
+                                  setNewLineCommentText('');
+                                  setNewLineSuggestedCode(lineText.trim());
+                                  setShowSuggestCodeInput(false);
+                                }}
+                                className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold inline-flex items-center gap-1.5 cursor-pointer pt-1"
+                              >
+                                <CornerDownRight className="w-3.5 h-3.5" /> Reply on Line {lineNum}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Inline Comment Composer for this Line */}
+                        {isFormOpen && (
+                          <form
+                            onSubmit={(e) => handleAddLineComment(e, lineNum)}
+                            className="ml-14 my-2.5 p-4 rounded-xl border border-indigo-500 bg-slate-900 font-sans space-y-3 shadow-xl"
+                          >
+                            <div className="flex items-center justify-between text-xs font-bold text-slate-100">
+                              <span className="flex items-center gap-1.5 text-indigo-400">
+                                <MessageSquare className="w-3.5 h-3.5" />
+                                Add Review Feedback on Line {lineNum}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveLineCommentForm(null)}
+                                className="text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+
+                            <textarea
+                              required
+                              rows={2}
+                              value={newLineCommentText}
+                              onChange={(e) => setNewLineCommentText(e.target.value)}
+                              placeholder={`Explain what could be improved or optimized on line ${lineNum}...`}
+                              className="w-full px-3 py-2 rounded-lg border border-slate-700 bg-slate-950 text-xs text-slate-100 focus:outline-none focus:border-indigo-500"
+                            />
+
+                            <div className="flex items-center justify-between">
+                              <button
+                                type="button"
+                                onClick={() => setShowSuggestCodeInput(!showSuggestCodeInput)}
+                                className="text-xs text-indigo-400 hover:text-indigo-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Code2 className="w-3.5 h-3.5" />
+                                {showSuggestCodeInput
+                                  ? 'Hide Code Suggestion'
+                                  : '+ Propose Replacement Code'}
+                              </button>
+                            </div>
+
+                            {showSuggestCodeInput && (
+                              <div className="space-y-1 font-mono text-xs">
+                                <label className="text-[11px] text-slate-400">
+                                  Suggested Replacement for Line {lineNum}:
+                                </label>
+                                <textarea
+                                  rows={2}
+                                  value={newLineSuggestedCode}
+                                  onChange={(e) => setNewLineSuggestedCode(e.target.value)}
+                                  placeholder="Enter proposed replacement line or snippet..."
+                                  className="w-full px-3 py-2 rounded-lg border border-slate-700 bg-slate-950 text-emerald-300 text-xs focus:outline-none focus:border-emerald-500"
+                                />
+                              </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setActiveLineCommentForm(null)}
+                                className="px-3 py-1.5 rounded-lg border border-slate-700 text-xs text-slate-300 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="submit"
+                                disabled={submittingLineComment || !newLineCommentText.trim()}
+                                className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                {submittingLineComment ? 'Posting...' : 'Post Line Review'}
+                              </button>
+                            </div>
+                          </form>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* General Review Feedback Section (Line 0) */}
+              <div className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <MessageCircle className="w-4 h-4 text-indigo-500" />
+                    Overall Architectural Feedback ({generalComments.length})
+                  </h3>
+                  <span className="text-xs text-slate-500">
+                    High-level design, code cleanliness, or complexity comments
+                  </span>
+                </div>
+
+                {generalComments.length > 0 && (
+                  <div className="space-y-3">
+                    {generalComments.map((gc) => (
+                      <div
+                        key={gc.id}
+                        className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {gc.authorName}
+                          </span>
+                          {(firebaseUser?.uid === selectedReview.authorId ||
+                            firebaseUser?.uid === gc.authorId ||
+                            isAdminActor) && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleResolveComment(gc.id, gc.resolved)}
+                              className="text-[11px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
+                            >
+                              {gc.resolved ? 'Reopen' : 'Resolve'}
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
+                          {gc.body}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Form for General Feedback */}
+                <form
+                  onSubmit={(e) => handleAddLineComment(e, 0)}
+                  className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800"
+                >
+                  <textarea
+                    rows={3}
+                    value={activeLineCommentForm === 0 ? newLineCommentText : ''}
+                    onChange={(e) => {
+                      setActiveLineCommentForm(0);
+                      setNewLineCommentText(e.target.value);
+                    }}
+                    onFocus={() => setActiveLineCommentForm(0)}
+                    placeholder="Leave general feedback, architecture tips, or overall review summary..."
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white focus:outline-none focus:border-indigo-500"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        submittingLineComment ||
+                        activeLineCommentForm !== 0 ||
+                        !newLineCommentText.trim()
+                      }
+                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {submittingLineComment && activeLineCommentForm === 0
+                        ? 'Submitting...'
+                        : 'Submit General Review'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          ) : (
+            /* Peer Reviews Feed / List */
+            <div className="space-y-4">
+              {/* Filter and Challenge Bar */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 mr-1 flex items-center gap-1">
+                    <Filter className="w-3.5 h-3.5" /> Status:
+                  </span>
+                  {(['all', 'open', 'reviewed', 'resolved'] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setReviewFilterStatus(st)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium capitalize cursor-pointer transition-colors ${
+                        reviewFilterStatus === st
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {st === 'all' ? 'All Reviews' : st}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-500">Challenge:</label>
+                  <select
+                    value={reviewFilterChallenge}
+                    onChange={(e) => setReviewFilterChallenge(e.target.value)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white"
+                  >
+                    <option value="all">All Challenges</option>
+                    {CHALLENGES.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {loadingReviews ? (
+                <div className="p-12 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] text-center text-xs text-slate-500">
+                  Loading code reviews...
+                </div>
+              ) : filteredReviews.length === 0 ? (
+                <div className="p-12 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-center space-y-3">
+                  <Code2 className="w-8 h-8 text-indigo-500 mx-auto opacity-70" />
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
+                    No peer code reviews match your filter.
+                  </p>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Submit your solution to get detailed line-by-line feedback and optimization suggestions from the community.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewReviewCode(CHALLENGES[0].starterCode[newReviewLang] || CHALLENGES[0].starterCode.javascript || '');
+                      setCreateReviewModalOpen(true);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 text-white text-xs font-medium cursor-pointer"
+                  >
+                    Submit First Review
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredReviews.map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] space-y-3.5 hover:border-indigo-500/50 transition-colors flex flex-col justify-between"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-400">
+                            {rev.challengeTitle} · {rev.language}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                              rev.status === 'resolved'
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : rev.status === 'reviewed'
+                                ? 'bg-blue-500/15 text-blue-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                            }`}
+                          >
+                            {rev.status}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white line-clamp-1">
+                          {rev.title}
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2">
+                          {rev.description}
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500">
+                        <div className="flex items-center gap-3">
+                          <span className="flex items-center gap-1 font-semibold text-indigo-400">
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            {rev.commentsCount} comments
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Heart className="w-3.5 h-3.5 text-rose-400" />
+                            {rev.likesCount}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] truncate max-w-[120px]">
+                            by {rev.authorName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedReview(rev)}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Review Code →
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Modal to Submit Challenge for Peer Review */}
+          {createReviewModalOpen && (
+            <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+              <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] p-6 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <GitPullRequest className="w-5 h-5 text-indigo-500" />
+                    Submit Solution for Peer Review
+                  </h3>
+                  <button
+                    onClick={() => setCreateReviewModalOpen(false)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <form onSubmit={handleCreateReviewSubmit} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Select Challenge
+                      </label>
+                      <select
+                        value={newReviewChallengeId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setNewReviewChallengeId(id);
+                          const ch = CHALLENGES.find((c) => c.id === id);
+                          if (ch) {
+                            setNewReviewCode(ch.starterCode[newReviewLang] || ch.starterCode.javascript || '');
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white"
+                      >
+                        {CHALLENGES.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.title} ({c.difficulty.toUpperCase()})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Language
+                      </label>
+                      <select
+                        value={newReviewLang}
+                        onChange={(e) => {
+                          const lang = e.target.value as 'javascript' | 'python';
+                          setNewReviewLang(lang);
+                          const ch = CHALLENGES.find((c) => c.id === newReviewChallengeId);
+                          if (ch) {
+                            setNewReviewCode(ch.starterCode[lang] || ch.starterCode.javascript || '');
+                          }
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="javascript">JavaScript</option>
+                        <option value="python">Python</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Review Title
+                    </label>
+                    <input
+                      required
+                      value={newReviewTitle}
+                      onChange={(e) => setNewReviewTitle(e.target.value)}
+                      placeholder="e.g., Optimal O(N) Two Sum — Looking for cleaner variable names and edge case checks"
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Specific Questions or Areas for Review
+                    </label>
+                    <textarea
+                      required
+                      rows={3}
+                      value={newReviewDescription}
+                      onChange={(e) => setNewReviewDescription(e.target.value)}
+                      placeholder="Tell peers what you'd like feedback on (e.g. time/space complexity, cleaner syntax, modularity)..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#080C17] text-xs text-slate-900 dark:text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Your Solution Code
+                    </label>
+                    <textarea
+                      required
+                      rows={7}
+                      value={newReviewCode}
+                      onChange={(e) => setNewReviewCode(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-[#070b14] font-mono text-xs text-emerald-300 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreateReviewModalOpen(false)}
+                      className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingReview}
+                      className="px-5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {submittingReview ? 'Submitting...' : 'Submit for Review'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <>

@@ -55,6 +55,10 @@ import type {
   AiStylePreference,
   FocusAudioPreference,
   VersusBattle,
+  PeerReviewSubmission,
+  PeerReviewComment,
+  PeerReviewStatus,
+  UserCertification,
 } from '../types/mideocode';
 
 const utf8Encoder = new TextEncoder();
@@ -2470,6 +2474,244 @@ export async function updateVersusProgress(
     await updateDoc(ref, patch);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `versusBattles/${battleId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Peer Code Review & Inline Annotations
+// ---------------------------------------------------------------------------
+export async function createPeerReviewSubmission(
+  uid: string,
+  authorName: string,
+  authorPhotoURL: string | undefined,
+  input: {
+    challengeId: string;
+    challengeTitle: string;
+    difficulty: 'easy' | 'medium' | 'hard';
+    language: string;
+    title: string;
+    description: string;
+    code: string;
+  },
+): Promise<PeerReviewSubmission> {
+  const id = `pr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const ref = doc(db, 'peerReviews', id);
+  try {
+    const payload = sanitizeForFirestore<Record<string, unknown>>({
+      id,
+      challengeId: input.challengeId.slice(0, 80),
+      challengeTitle: input.challengeTitle.slice(0, 140),
+      difficulty: input.difficulty,
+      language: input.language.slice(0, 32),
+      authorId: uid,
+      authorName: authorName.slice(0, 80),
+      authorPhotoURL: authorPhotoURL ? authorPhotoURL.slice(0, 500) : undefined,
+      title: input.title.trim().slice(0, 180),
+      description: input.description.trim().slice(0, 4000),
+      code: truncateToUtf8Bytes(input.code, 40000),
+      status: 'open',
+      commentsCount: 0,
+      likesCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+    const snap = await getDoc(ref);
+    return snap.data() as PeerReviewSubmission;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `peerReviews/${id}`);
+  }
+}
+
+export async function listPeerReviews(challengeId?: string): Promise<PeerReviewSubmission[]> {
+  try {
+    const peerReviewsCol = collection(db, 'peerReviews');
+    let q;
+    if (challengeId) {
+      q = query(peerReviewsCol, where('challengeId', '==', challengeId), limit(50));
+    } else {
+      q = query(peerReviewsCol, limit(50));
+    }
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as PeerReviewSubmission)
+      .sort((a, b) => {
+        // Sort open first, then newest
+        if (a.status === 'open' && b.status !== 'open') return -1;
+        if (a.status !== 'open' && b.status === 'open') return 1;
+        return 0;
+      });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'peerReviews');
+  }
+}
+
+export async function getPeerReview(reviewId: string): Promise<PeerReviewSubmission | null> {
+  try {
+    const snap = await getDoc(doc(db, 'peerReviews', reviewId));
+    return snap.exists() ? (snap.data() as PeerReviewSubmission) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `peerReviews/${reviewId}`);
+  }
+}
+
+export async function updatePeerReviewStatus(
+  reviewId: string,
+  status: PeerReviewStatus,
+): Promise<void> {
+  const ref = doc(db, 'peerReviews', reviewId);
+  try {
+    await updateDoc(ref, {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `peerReviews/${reviewId}`);
+  }
+}
+
+export async function likePeerReview(reviewId: string, currentLikes: number): Promise<void> {
+  const ref = doc(db, 'peerReviews', reviewId);
+  try {
+    await updateDoc(ref, {
+      likesCount: currentLikes + 1,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `peerReviews/${reviewId}`);
+  }
+}
+
+export async function addPeerReviewComment(
+  reviewId: string,
+  uid: string,
+  authorName: string,
+  authorPhotoURL: string | undefined,
+  lineNumber: number,
+  body: string,
+  suggestedCode?: string,
+): Promise<PeerReviewComment> {
+  const commentId = `prc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const commentRef = doc(db, 'peerReviews', reviewId, 'comments', commentId);
+  const reviewRef = doc(db, 'peerReviews', reviewId);
+  try {
+    const payload = sanitizeForFirestore<Record<string, unknown>>({
+      id: commentId,
+      reviewId,
+      authorId: uid,
+      authorName: authorName.slice(0, 80),
+      authorPhotoURL: authorPhotoURL ? authorPhotoURL.slice(0, 500) : undefined,
+      lineNumber: Math.max(0, lineNumber),
+      body: body.trim().slice(0, 4000),
+      suggestedCode: suggestedCode ? truncateToUtf8Bytes(suggestedCode, 10000) : undefined,
+      resolved: false,
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(commentRef, payload);
+    await updateDoc(reviewRef, {
+      commentsCount: increment(1),
+      status: 'reviewed',
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+    const snap = await getDoc(commentRef);
+    return snap.data() as PeerReviewComment;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `peerReviews/${reviewId}/comments/${commentId}`);
+  }
+}
+
+export async function listPeerReviewComments(reviewId: string): Promise<PeerReviewComment[]> {
+  try {
+    const q = query(collection(db, 'peerReviews', reviewId, 'comments'), limit(150));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as PeerReviewComment)
+      .sort((a, b) => a.lineNumber - b.lineNumber);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `peerReviews/${reviewId}/comments`);
+  }
+}
+
+export async function togglePeerReviewCommentResolved(
+  reviewId: string,
+  commentId: string,
+  resolved: boolean,
+): Promise<void> {
+  const ref = doc(db, 'peerReviews', reviewId, 'comments', commentId);
+  try {
+    await updateDoc(ref, { resolved });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `peerReviews/${reviewId}/comments/${commentId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 12. Skill Certifications & Capstone Exams
+// ---------------------------------------------------------------------------
+export async function issueUserCertification(
+  uid: string,
+  userName: string,
+  examId: string,
+  examTitle: string,
+  category: string,
+  scorePct: number,
+  grade: 'Pass' | 'Distinction' | 'High Honors',
+  competencies: string[],
+): Promise<UserCertification> {
+  const certId = `MIDEO-CERT-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const ref = doc(db, 'userCertifications', certId);
+  const now = new Date();
+  const issueDate = now.toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  const verificationCode = `MC-${certId.slice(-8)}`;
+
+  try {
+    const payload = sanitizeForFirestore<Record<string, unknown>>({
+      id: certId,
+      userId: uid,
+      userName: userName.slice(0, 80),
+      examId,
+      examTitle,
+      category,
+      scorePct: Math.round(scorePct),
+      grade,
+      competencies: competencies.slice(0, 10),
+      issueDate,
+      verificationCode,
+      createdAt: serverTimestamp(),
+    });
+    await setDoc(ref, payload);
+
+    // Also award verified XP and custom achievement badge!
+    await awardVerifiedXp(uid, 'challenge', `cert_${examId}`, `Earned Certification: ${examTitle}`).catch(() => {});
+    await unlockCustomAchievement(uid, `cert_${examId}`, `Certified: ${examTitle}`).catch(() => {});
+
+    const snap = await getDoc(ref);
+    return snap.data() as UserCertification;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `userCertifications/${certId}`);
+  }
+}
+
+export async function listUserCertifications(uid: string): Promise<UserCertification[]> {
+  try {
+    const q = query(collection(db, 'userCertifications'), where('userId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => d.data() as UserCertification);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'userCertifications');
+  }
+}
+
+export async function getCertificationById(certId: string): Promise<UserCertification | null> {
+  try {
+    const snap = await getDoc(doc(db, 'userCertifications', certId));
+    return snap.exists() ? (snap.data() as UserCertification) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `userCertifications/${certId}`);
   }
 }
 
