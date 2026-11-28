@@ -572,6 +572,54 @@ const USER_OWNED_COLLECTIONS = new Set([
   'xpTransactions',
 ]);
 
+function isValidPendingInviteAccept(
+  ctx: AuthContext,
+  projectId: string,
+  existing: Record<string, unknown>,
+  incoming?: Record<string, unknown>,
+): boolean {
+  if (!incoming || !ctx.email) return false;
+  const callerEmail = ctx.email.trim().toLowerCase();
+  if (!callerEmail) return false;
+
+  const allowedKeys = new Set(['collaboratorIds', 'collaboratorRoles', 'collaboratorNames', 'updatedAt']);
+  const incomingKeys = Object.keys(incoming);
+  if (incomingKeys.length === 0 || incomingKeys.some((k) => !allowedKeys.has(k))) {
+    return false;
+  }
+
+  const invitations = getRawCollection('projectInvitations');
+  const pendingInvite = Object.values(invitations).find((inv) => {
+    const invProj = String(inv.projectId || '');
+    const invStatus = String(inv.status || '');
+    const invEmail = String(inv.inviteeEmail || inv.invitedEmail || '')
+      .trim()
+      .toLowerCase();
+    if (invProj !== projectId || invStatus !== 'pending' || invEmail !== callerEmail) {
+      return false;
+    }
+    if (inv.expiresAt) {
+      const expMs = Date.parse(String(inv.expiresAt));
+      if (Number.isFinite(expMs) && Date.now() > expMs) return false;
+    }
+    return true;
+  });
+
+  if (!pendingInvite) return false;
+  if (!Array.isArray(incoming.collaboratorIds) || !incoming.collaboratorIds.includes(ctx.uid)) {
+    return false;
+  }
+  const incomingRoles = incoming.collaboratorRoles as Record<string, unknown> | undefined;
+  if (!incomingRoles || incomingRoles[ctx.uid] !== pendingInvite.role) {
+    return false;
+  }
+  const ownerId = String(existing.ownerId || '');
+  if (ownerId && incomingRoles[ownerId] && incomingRoles[ownerId] !== 'owner') {
+    return false;
+  }
+  return true;
+}
+
 function authorizeDocAccess(
   ctx: AuthContext,
   action: 'read' | 'write' | 'delete',
@@ -616,7 +664,7 @@ function authorizeDocAccess(
     }
     if (action === 'write') {
       if (!existing) return incoming?.ownerId === ctx.uid;
-      return isProjectEditorDoc(existing, ctx.uid);
+      return isProjectEditorDoc(existing, ctx.uid) || isValidPendingInviteAccept(ctx, docId, existing, incoming);
     }
     if (action === 'delete') {
       return existing?.ownerId === ctx.uid;
@@ -639,12 +687,25 @@ function authorizeDocAccess(
     if (subcol === 'files' || subcol === 'versions') {
       return isEditor;
     }
-    if (subcol === 'comments' || subcol === 'activity' || subcol === 'pairMessages') {
+    if (subcol === 'comments') {
       if (action === 'write') {
-        if (!existing) return isMember;
-        return parentProj.ownerId === ctx.uid || existing.authorId === ctx.uid || existing.userId === ctx.uid;
+        if (!existing) return isEditor;
+        return isEditor || existing.authorId === ctx.uid || existing.userId === ctx.uid;
       }
       return parentProj.ownerId === ctx.uid || existing?.authorId === ctx.uid || existing?.userId === ctx.uid;
+    }
+    if (subcol === 'activity') {
+      if (action === 'write') {
+        return !existing && isMember;
+      }
+      return parentProj.ownerId === ctx.uid || existing?.actorId === ctx.uid;
+    }
+    if (subcol === 'pairMessages') {
+      if (action === 'write') {
+        if (!existing) return isMember;
+        return parentProj.ownerId === ctx.uid || existing.senderId === ctx.uid || existing.userId === ctx.uid;
+      }
+      return parentProj.ownerId === ctx.uid || existing?.senderId === ctx.uid || existing?.userId === ctx.uid;
     }
     return false;
   }
@@ -670,9 +731,20 @@ function authorizeDocAccess(
 
   // projectInvitations
   if (colPath === 'projectInvitations') {
-    const targetEmail = (existing?.invitedEmail || incoming?.invitedEmail || '').toString().toLowerCase();
-    const isInvitee = Boolean(targetEmail && targetEmail === ctx.email) || existing?.invitedUid === ctx.uid;
-    const isOwner = existing?.ownerId === ctx.uid || incoming?.ownerId === ctx.uid;
+    const targetEmail = (
+      existing?.inviteeEmail ||
+      existing?.invitedEmail ||
+      incoming?.inviteeEmail ||
+      incoming?.invitedEmail ||
+      ''
+    )
+      .toString()
+      .trim()
+      .toLowerCase();
+    const callerEmail = (ctx.email || '').trim().toLowerCase();
+    const isInvitee = Boolean(targetEmail && callerEmail && targetEmail === callerEmail) || existing?.invitedUid === ctx.uid;
+    const ownerUid = existing?.inviterId || existing?.ownerId || incoming?.inviterId || incoming?.ownerId;
+    const isOwner = ownerUid === ctx.uid;
     if (action === 'read') return isOwner || isInvitee;
     if (action === 'write') return isOwner || (Boolean(existing) && isInvitee);
     if (action === 'delete') return isOwner;
@@ -709,6 +781,49 @@ function authorizeDocAccess(
   if (colPath === 'missionLeaderboard') {
     if (action === 'read') return true;
     return (existing?.userId || incoming?.userId) === ctx.uid;
+  }
+
+  // versusBattles (1v1 live coding challenges)
+  if (colPath === 'versusBattles') {
+    if (action === 'read') return true;
+    if (action === 'write') {
+      if (!existing) return incoming?.creatorId === ctx.uid;
+      if (existing.creatorId === ctx.uid || existing.opponentId === ctx.uid) return true;
+      return !existing.opponentId && incoming?.opponentId === ctx.uid;
+    }
+    return existing?.creatorId === ctx.uid;
+  }
+
+  // peerReviews & peerReviews/{reviewId}/comments
+  if (colPath === 'peerReviews') {
+    if (action === 'read') return true;
+    if (action === 'write') {
+      if (!existing) return incoming?.authorId === ctx.uid;
+      if (existing.authorId === ctx.uid) return true;
+      const allowedReviewUpdateKeys = new Set(['commentsCount', 'status', 'likesCount', 'updatedAt']);
+      return Boolean(incoming && Object.keys(incoming).length > 0 && Object.keys(incoming).every((k) => allowedReviewUpdateKeys.has(k)));
+    }
+    return existing?.authorId === ctx.uid;
+  }
+  if (parts.length === 3 && parts[0] === 'peerReviews' && parts[2] === 'comments') {
+    if (action === 'read') return true;
+    if (action === 'write') {
+      if (!existing) return incoming?.authorId === ctx.uid;
+      if (existing.authorId === ctx.uid) return true;
+      const parentReview = getRawCollection('peerReviews')[parts[1]];
+      if (parentReview && parentReview.authorId === ctx.uid) return true;
+      return Boolean(incoming && Object.keys(incoming).length > 0 && Object.keys(incoming).every((k) => k === 'resolved'));
+    }
+    return existing?.authorId === ctx.uid;
+  }
+
+  // userCertifications
+  if (colPath === 'userCertifications') {
+    if (action === 'read') return true;
+    if (action === 'write') {
+      return !existing && incoming?.userId === ctx.uid;
+    }
+    return false;
   }
 
   // communityPosts & comments

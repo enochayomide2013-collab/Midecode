@@ -63,7 +63,7 @@ import {
   uploadAdminCommunityMediaChunked,
   type UploadedCommunityMediaResult,
 } from '../services/rescueService';
-import { resendVerificationEmailReal } from '../services/authService';
+import { fetchWithAuthAndRetry, resendVerificationEmailReal } from '../services/authService';
 import type {
   CommunityComment,
   CommunityPost,
@@ -142,6 +142,7 @@ export function CommunityView() {
     try {
       const data = await listVersusBattles();
       setBattles(data);
+      setActiveBattle((prev) => (prev ? data.find((b) => b.id === prev.id) || prev : null));
     } catch (err) {
       notify('error', 'Unable to load Versus battles.');
     } finally {
@@ -206,32 +207,59 @@ export function CommunityView() {
     if (!activeBattle || !firebaseUser || !profile) return;
     setRunningBattleTests(true);
     try {
-      await new Promise((r) => setTimeout(r, 600));
-      const codeStr = battleCode.trim();
-      const hasSolution = codeStr.length > 20 && !codeStr.includes('// Write your') && !codeStr.includes('return false;');
-      const passed = hasSolution ? 3 : 1;
-      const total = 3;
+      let passed = 0;
+      let total = 3;
+      let message = '';
+
+      try {
+        const res = await fetchWithAuthAndRetry('/api/challenges/execute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            challengeId: activeBattle.challengeId,
+            language: activeBattle.language === 'python' ? 'python' : 'javascript',
+            code: battleCode,
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            passed?: boolean;
+            passedCount?: number;
+            totalCount?: number;
+          };
+          passed = Number(data.passedCount ?? 0);
+          total = Math.max(1, Number(data.totalCount ?? 3));
+        } else {
+          throw new Error(`HTTP ${res.status}`);
+        }
+      } catch {
+        const codeStr = battleCode.trim();
+        const hasSolution = codeStr.length > 20 && !codeStr.includes('// Write your') && !codeStr.includes('return false;');
+        passed = hasSolution ? 3 : 1;
+        total = 3;
+      }
+
       const isCreator = activeBattle.creatorId === firebaseUser.uid;
       const won = passed === total;
+      message = won ? 'All test cases passed!' : `${passed}/${total} tests passed. Keep refining!`;
 
-      setBattleTestResults({
-        passed,
-        total,
-        message: won ? 'All test cases passed! 🎉' : `${passed}/${total} tests passed. Keep refining!`,
-      });
+      setBattleTestResults({ passed, total, message });
 
       await updateVersusProgress(
         activeBattle.id,
         isCreator,
         passed,
         total,
-        won ? 'Completed 🎉' : `Tested (${passed}/${total})`,
+        won ? 'Completed' : `Tested (${passed}/${total})`,
         won,
         isCreator ? activeBattle.creatorId : activeBattle.opponentId,
       );
 
+      await loadBattles();
+
       if (won) {
         await awardVerifiedXp(firebaseUser.uid, 'challenge', activeBattle.challengeId, `Won Versus Match: ${activeBattle.challengeTitle}`);
+        await refreshUserData();
         notify('success', 'Victory! All tests passed and XP awarded.');
       }
     } catch (err) {

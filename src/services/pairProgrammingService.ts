@@ -10,6 +10,7 @@ import {
   where,
 } from './appDb';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { isLocalFallbackToken } from './localBrowserStore';
 import { sanitizeForFirestore } from './dataService';
 import type {
   PairChatMessage,
@@ -151,6 +152,10 @@ export class PairSessionClient {
     }
 
     if (this.closedManually) return;
+    if (isLocalFallbackToken(idToken)) {
+      this.callbacks.onStatusChange?.('disconnected');
+      return;
+    }
 
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws/pair?projectId=${encodeURIComponent(this.projectId)}`;
@@ -230,6 +235,10 @@ export class PairSessionClient {
 
   private scheduleReconnect() {
     if (this.closedManually) return;
+    if (this.retryAttempt >= 3) {
+      this.callbacks.onStatusChange?.('disconnected');
+      return;
+    }
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
     }

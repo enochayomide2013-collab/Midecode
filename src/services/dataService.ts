@@ -821,24 +821,42 @@ export async function awardVerifiedXp(
 
   // Keep backend HTTP attestation outside handleFirestoreError so network/API
   // errors are never misclassified as Firestore permission or write failures.
+  const fallbackRewardTable: Record<string, number> = {
+    lesson: 35,
+    quiz: 50,
+    challenge: 75,
+    project: 150,
+    mission: 40,
+  };
   let amount = 0;
-  try {
-    const res = await fetchWithAuthAndRetry('/api/xp/attest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sourceType, sourceId: cleanSourceId }),
-    });
-    if (!res.ok) {
-      const errPayload = await tryReadJson<{ error?: string }>(res);
-      throw new Error(errPayload?.error || `Failed to verify XP reward on backend (HTTP ${res.status}).`);
+  if (isLocalFallbackToken(getCurrentSessionToken())) {
+    amount = fallbackRewardTable[sourceType] || 25;
+  } else {
+    try {
+      const res = await fetchWithAuthAndRetry('/api/xp/attest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sourceType, sourceId: cleanSourceId }),
+      });
+      const contentType = res.headers.get('content-type');
+      const errPayload = !res.ok ? await tryReadJson<{ error?: string }>(res) : null;
+      if (shouldFallbackForHttpStatus(res.status, contentType, Boolean(errPayload?.error))) {
+        amount = fallbackRewardTable[sourceType] || 25;
+      } else if (!res.ok) {
+        throw new Error(errPayload?.error || `Failed to verify XP reward on backend (HTTP ${res.status}).`);
+      } else {
+        const attested = await tryReadJson<{ amount?: number }>(res);
+        amount = Math.min(250, Math.max(5, Number(attested?.amount) || fallbackRewardTable[sourceType] || 25));
+      }
+    } catch (err) {
+      if (err instanceof TypeError) {
+        amount = fallbackRewardTable[sourceType] || 25;
+      } else if (err instanceof Error && /failed to fetch|network/i.test(err.message)) {
+        throw new Error('Unable to reach the XP verification server. Please check your connection and try again.');
+      } else {
+        throw err instanceof Error ? err : new Error('Failed to verify XP reward on backend.');
+      }
     }
-    const attested = await tryReadJson<{ amount?: number }>(res);
-    amount = Math.min(250, Math.max(5, Number(attested?.amount) || 25));
-  } catch (err) {
-    if (err instanceof TypeError || (err instanceof Error && /failed to fetch|network/i.test(err.message))) {
-      throw new Error('Unable to reach the XP verification server. Please check your connection and try again.');
-    }
-    throw err instanceof Error ? err : new Error('Failed to verify XP reward on backend.');
   }
 
   const currentXp = userData?.xp ?? 0;

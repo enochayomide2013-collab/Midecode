@@ -187,7 +187,7 @@ export function AiView() {
   const [depth, setDepth] = useState<ReasoningDepth>(
     settings?.aiStylePreference || profile?.aiStylePreference || 'balanced',
   );
-  const [useWebSearch, setUseWebSearch] = useState<boolean>(true);
+  const [useWebSearch, setUseWebSearch] = useState<boolean>(false);
   const hasSyncedAiPrefRef = useRef(false);
   useEffect(() => {
     const pref = settings?.aiStylePreference || profile?.aiStylePreference;
@@ -430,18 +430,76 @@ export function AiView() {
     };
 
     try {
-      const headers = await getIdTokenHeader();
-      const res = await fetch('/api/ai/assist/stream', {
+      const runJsonFallback = async (headersOverride?: Record<string, string>) => {
+        const headers = headersOverride || (await getIdTokenHeader(true));
+        const fallbackRes = await fetch('/api/ai/assist', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+        return readJsonSafe<{
+          reply?: string;
+          proposedCode?: AiChatMessage['proposedCode'];
+          proposedFiles?: AiChatMessage['proposedFiles'];
+          actions?: AiChatMessage['actions'];
+          sources?: AiChatMessage['sources'];
+        }>(fallbackRes, 'Failed to get AI response.');
+      };
+
+      let headers = await getIdTokenHeader();
+      let res = await fetch('/api/ai/assist/stream', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(requestPayload),
         signal: controller.signal,
       });
 
+      if (res.status === 401) {
+        headers = await getIdTokenHeader(true);
+        res = await fetch('/api/ai/assist/stream', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+      }
+
       const contentType = res.headers.get('content-type') || '';
       if (!res.ok) {
         const errData = await tryReadJson<{ error?: string }>(res);
-        throw new Error(errData?.error || 'Failed to get AI response.');
+        // Retry via non-streaming JSON endpoint if stream proxy/gateway errored
+        if (res.status >= 500 || res.status === 404 || res.status === 405) {
+          const fallbackData = await runJsonFallback(headers);
+          const finalAssistant: AiChatMessage = {
+            id: assistantId,
+            role: 'assistant',
+            content: fallbackData.reply || 'No response generated.',
+            ...(fallbackData.proposedCode && fallbackData.proposedCode.code
+              ? { proposedCode: fallbackData.proposedCode }
+              : {}),
+            ...(Array.isArray(fallbackData.proposedFiles) && fallbackData.proposedFiles.length > 0
+              ? { proposedFiles: fallbackData.proposedFiles }
+              : {}),
+            createdAt: new Date().toISOString(),
+          };
+          const finalMsgs = [...baseMsgs, finalAssistant];
+          setMessages(finalMsgs);
+          persistConversation(finalMsgs).catch(() => {});
+          if (firebaseUser) {
+            recordDeveloperActivity(firebaseUser.uid, {
+              category: 'ai',
+              action: `Mideo AI (${mode})`,
+              language: authorizedContext?.language,
+              aiAssisted: true,
+            }).catch(() => {});
+          }
+          return;
+        }
+        throw new Error(errData?.error || `Failed to get AI response (HTTP ${res.status}).`);
       }
 
       if (!contentType.includes('text/event-stream') || !res.body) {
@@ -466,7 +524,7 @@ export function AiView() {
         };
         const finalMsgs = [...baseMsgs, finalAssistant];
         setMessages(finalMsgs);
-        await persistConversation(finalMsgs);
+        persistConversation(finalMsgs).catch(() => {});
         if (firebaseUser) {
           recordDeveloperActivity(firebaseUser.uid, {
             category: 'ai',
@@ -487,74 +545,90 @@ export function AiView() {
       let latestActions: AiChatMessage['actions'];
       let latestSources: AiChatMessage['sources'];
       let receivedDone = false;
+      let streamErrorMessage: string | null = null;
+
+      const processSseChunk = (rawEvent: string) => {
+        const dataLine = rawEvent
+          .split(/\r?\n/)
+          .find((l) => l.startsWith('data: '));
+        if (!dataLine) return;
+        const jsonStr = dataLine.slice(6).trim();
+        if (!jsonStr) return;
+
+        type SseEvent = {
+          type: 'snapshot' | 'done' | 'error';
+          text?: string;
+          reply?: string;
+          proposedCode?: AiChatMessage['proposedCode'];
+          proposedFiles?: AiChatMessage['proposedFiles'];
+          actions?: AiChatMessage['actions'];
+          sources?: AiChatMessage['sources'];
+          error?: string;
+        };
+        let evt: SseEvent | null = null;
+        try {
+          evt = JSON.parse(jsonStr) as SseEvent;
+        } catch {
+          return;
+        }
+        if (!evt) return;
+
+        if (evt.type === 'error') {
+          streamErrorMessage = evt.error || 'Mideo AI stream failed.';
+          return;
+        }
+        if (evt.type === 'snapshot' && typeof evt.text === 'string') {
+          latestReply = evt.text;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === assistantId ? { ...m, content: latestReply } : m)),
+          );
+        }
+        if (evt.type === 'done') {
+          receivedDone = true;
+          latestReply = evt.reply || latestReply || 'No response generated.';
+          latestProposedCode = evt.proposedCode;
+          latestProposedFiles = evt.proposedFiles;
+          latestActions = evt.actions;
+          latestSources = evt.sources;
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
 
-        const events = buffer.split('\n\n');
+        const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() || '';
 
         for (const rawEvent of events) {
-          const dataLine = rawEvent
-            .split('\n')
-            .find((l) => l.startsWith('data: '));
-          if (!dataLine) continue;
-          const jsonStr = dataLine.slice(6).trim();
-          if (!jsonStr) continue;
-
-          type SseEvent = {
-            type: 'snapshot' | 'done' | 'error';
-            text?: string;
-            reply?: string;
-            proposedCode?: AiChatMessage['proposedCode'];
-            proposedFiles?: AiChatMessage['proposedFiles'];
-            actions?: AiChatMessage['actions'];
-            sources?: AiChatMessage['sources'];
-            error?: string;
-          };
-          let evt: SseEvent | null = null;
-          try {
-            evt = JSON.parse(jsonStr) as SseEvent;
-          } catch {
-            continue;
-          }
-          if (!evt) continue;
-
-          if (evt.type === 'error') {
-            throw new Error(evt.error || 'Mideo AI stream failed.');
-          }
-          if (evt.type === 'snapshot' && typeof evt.text === 'string') {
-            latestReply = evt.text;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: latestReply } : m)),
-            );
-          }
-          if (evt.type === 'done') {
-            receivedDone = true;
-            latestReply = evt.reply || latestReply || 'No response generated.';
-            latestProposedCode = evt.proposedCode;
-            latestProposedFiles = evt.proposedFiles;
-            latestActions = evt.actions;
-            latestSources = evt.sources;
-          }
+          processSseChunk(rawEvent);
+          if (streamErrorMessage) break;
         }
+        if (streamErrorMessage) break;
+      }
+
+      if (!streamErrorMessage && buffer.trim()) {
+        processSseChunk(buffer);
+      }
+
+      if (streamErrorMessage && !latestReply.trim()) {
+        // Attempt clean JSON fallback if SSE failed before streaming any output (unless API key missing)
+        if (/GEMINI_API_KEY|Settings > Secrets/i.test(streamErrorMessage)) {
+          throw new Error(streamErrorMessage);
+        }
+        const fallbackData = await runJsonFallback(headers);
+        latestReply = fallbackData.reply || 'No response generated.';
+        latestProposedCode = fallbackData.proposedCode;
+        latestProposedFiles = fallbackData.proposedFiles;
+        receivedDone = true;
+      } else if (streamErrorMessage) {
+        throw new Error(streamErrorMessage);
       }
 
       // If stream ended cleanly without any tokens/done event, fall back to JSON endpoint
       if (!receivedDone && !latestReply.trim()) {
-        const fallbackRes = await fetch('/api/ai/assist', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...headers },
-          body: JSON.stringify(requestPayload),
-          signal: controller.signal,
-        });
-        const fallbackData = await readJsonSafe<{
-          reply?: string;
-          proposedCode?: AiChatMessage['proposedCode'];
-          proposedFiles?: AiChatMessage['proposedFiles'];
-        }>(fallbackRes, 'Mideo AI request failed.');
+        const fallbackData = await runJsonFallback(headers);
         latestReply = fallbackData.reply || 'No response generated.';
         latestProposedCode = fallbackData.proposedCode;
         latestProposedFiles = fallbackData.proposedFiles;
@@ -573,7 +647,7 @@ export function AiView() {
       };
       const finalMsgs = [...baseMsgs, finalAssistant];
       setMessages(finalMsgs);
-      await persistConversation(finalMsgs);
+      persistConversation(finalMsgs).catch(() => {});
       if (firebaseUser) {
         recordDeveloperActivity(firebaseUser.uid, {
           category: 'ai',
@@ -1060,8 +1134,10 @@ export function AiView() {
                     {idx === messages.length - 1 && !loading && (
                       <button
                         onClick={() => {
-                          const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-                          if (lastUser) sendPrompt(lastUser.content, messages.slice(0, -2));
+                          const lastUserIdx = messages.map((m) => m.role).lastIndexOf('user');
+                          if (lastUserIdx !== -1) {
+                            sendPrompt(messages[lastUserIdx].content, messages.slice(0, lastUserIdx));
+                          }
                         }}
                         className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                       >

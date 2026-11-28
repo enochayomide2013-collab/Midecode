@@ -31,6 +31,7 @@ import {
 } from './src/server/localAuthAndStore.ts';
 import { SERVER_CHALLENGE_SPECS } from './src/data/challengesServer.ts';
 import { CHALLENGES } from './src/data/challengesData.ts';
+import { CAPSTONE_EXAMS } from './src/data/certificationsData.ts';
 import {
   buildPublicEvalSummary,
   deleteCustomEvalSpec,
@@ -259,7 +260,7 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
 }
 
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
@@ -1468,9 +1469,21 @@ async function startServer() {
     res.flushHeaders?.();
 
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
     });
+
+    if (!clientClosed && !res.writableEnded) {
+      res.write(': connected\n\n');
+    }
+
+    const keepaliveTimer = setInterval(() => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 8000);
 
     const sendEvent = (payload: Record<string, unknown>) => {
       if (!clientClosed && !res.writableEnded) {
@@ -1483,45 +1496,54 @@ async function startServer() {
     if (body.useWebSearch) tools.push({ googleSearch: {} });
     if (hasUrls) tools.push({ urlContext: {} });
 
-    try {
-      const startStream = async (useTools: boolean) =>
-        callGeminiWithRetry(() =>
-          ai.models.generateContentStream({
-            model: 'gemini-4-hydrogen',
-            contents,
-            config: {
-              systemInstruction: streamSystemInstruction,
-              thinkingConfig: { thinkingLevel },
-              ...(useTools && tools.length > 0 ? { tools } : {}),
-            },
-          }),
-        );
+    const isTransientOverload = (err: unknown): boolean => {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      return /RESOURCE_EXHAUSTED|UNAVAILABLE|429|503|high demand/i.test(raw);
+    };
 
-      let stream;
-      try {
-        stream = await startStream(true);
-      } catch (toolErr) {
-        if (tools.length > 0) {
-          stream = await startStream(false);
-        } else {
-          throw toolErr;
-        }
+    const formatGeminiErrorMessage = (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : String(err || 'Unknown AI error');
+      if (/API_KEY_INVALID|PERMISSION_DENIED|403/.test(raw)) {
+        return 'Mideo AI key check failed. Verify GEMINI_API_KEY in Settings > Secrets.';
       }
+      if (/RESOURCE_EXHAUSTED|429/.test(raw)) {
+        return 'Mideo AI is temporarily busy (rate/quota limit). Please retry in a moment or configure a billing-enabled key in Settings > Secrets.';
+      }
+      if (/UNAVAILABLE|503|high demand/i.test(raw)) {
+        return 'Mideo AI is experiencing temporary high demand. Please retry in a few seconds.';
+      }
+      return `Mideo AI request failed: ${raw}`;
+    };
 
+    const resolveModelThinking = (modelName: string): ThinkingLevel =>
+      modelName === 'gemini-3.1-flash-lite' && thinkingLevel === ThinkingLevel.XHIGH
+        ? ThinkingLevel.HIGH
+        : thinkingLevel;
+
+    const startStream = (modelName: string, useTools: boolean) =>
+      ai.models.generateContentStream({
+        model: modelName,
+        contents,
+        config: {
+          systemInstruction: streamSystemInstruction,
+          thinkingConfig: { thinkingLevel: resolveModelThinking(modelName) },
+          ...(useTools && tools.length > 0 ? { tools } : {}),
+        },
+      });
+
+    try {
       let accumulated = '';
       const sourcesMap = new Map<string, { title: string; uri: string }>();
 
-      for await (const chunk of stream) {
-        if (clientClosed) break;
-        const groundingChunks = (
-          chunk as {
-            candidates?: Array<{
-              groundingMetadata?: {
-                groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
-              };
-            }>;
-          }
-        ).candidates?.[0]?.groundingMetadata?.groundingChunks;
+      const handleChunk = (chunk: {
+        text?: string;
+        candidates?: Array<{
+          groundingMetadata?: {
+            groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+          };
+        }>;
+      }) => {
+        const groundingChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
         if (Array.isArray(groundingChunks)) {
           for (const gc of groundingChunks) {
             const uri = gc?.web?.uri;
@@ -1535,35 +1557,153 @@ async function startServer() {
         }
 
         const delta = chunk.text ?? '';
-        if (!delta) continue;
+        if (!delta) return;
         accumulated += delta;
-        // Strip incomplete or complete hidden workspace tags from live visible stream
         const visible = accumulated
           .replace(/<mideo_proposed_code[\s\S]*$/i, '')
-          .replace(/<mideo_workspace_files[\s\S]*$/i, '')
-          .replace(/<mideo_action[\s\S]*$/i, '')
+          .replace(/<mideo_workspace_files\b[\s\S]*$/i, '')
+          .replace(/<mideo_action\b[\s\S]*$/i, '')
           .trimEnd();
         sendEvent({ type: 'snapshot', text: visible });
+      };
+
+      const nextWithTimeout = async (
+        it: AsyncIterator<unknown>,
+        timeoutMs: number,
+      ): Promise<IteratorResult<unknown>> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            it.next(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error('STREAM_CHUNK_TIMEOUT')), timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
+
+      const runStreamWithTimeout = async (
+        modelName: string,
+        useTools: boolean,
+        firstChunkTimeoutMs: number,
+      ) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stream = await Promise.race([
+          startStream(modelName, useTools),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('STREAM_CHUNK_TIMEOUT')), firstChunkTimeoutMs);
+          }),
+        ]).finally(() => {
+          if (timer) clearTimeout(timer);
+        });
+
+        const iter = stream[Symbol.asyncIterator]();
+        let step = await nextWithTimeout(iter, firstChunkTimeoutMs);
+        while (!step.done && !clientClosed) {
+          handleChunk(step.value as Parameters<typeof handleChunk>[0]);
+          step = await nextWithTimeout(iter, 20000);
+        }
+      };
+
+      const isStreamStallOrOverload = (err: unknown): boolean => {
+        const raw = err instanceof Error ? err.message : String(err || '');
+        return raw === 'STREAM_CHUNK_TIMEOUT' || isTransientOverload(err);
+      };
+
+      let lastErr: unknown = null;
+      let hydrogenOverloaded = false;
+
+      if (tools.length > 0 && !clientClosed) {
+        try {
+          await runStreamWithTimeout('gemini-4-hydrogen', true, 7500);
+        } catch (err) {
+          lastErr = err;
+          if (isTransientOverload(err)) hydrogenOverloaded = true;
+          if (!isStreamStallOrOverload(err) && !/tool|search|grounding/i.test(String(err))) {
+            throw err;
+          }
+        }
+      }
+
+      if (!accumulated && !clientClosed && !hydrogenOverloaded) {
+        try {
+          await runStreamWithTimeout('gemini-4-hydrogen', false, 10000);
+        } catch (err) {
+          lastErr = err;
+          if (isTransientOverload(err)) hydrogenOverloaded = true;
+          if (!isStreamStallOrOverload(err)) {
+            throw err;
+          }
+        }
+      }
+
+      if (!accumulated && !clientClosed) {
+        // Fast-path fallback: non-streaming generateContent (skip overloaded hydrogen if it already returned 429/503)
+        const generateDirectFallback = (modelName: string) =>
+          ai.models.generateContent({
+            model: modelName,
+            contents,
+            config: {
+              systemInstruction: streamSystemInstruction,
+              ...(modelName === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel } } : {}),
+            },
+          });
+
+        let fallbackResp;
+        if (!hydrogenOverloaded) {
+          try {
+            fallbackResp = await generateDirectFallback('gemini-4-hydrogen');
+          } catch (unaryErr) {
+            if (isTransientOverload(unaryErr)) {
+              fallbackResp = await callGeminiWithRetry(() => generateDirectFallback('gemini-3.1-flash-lite'), 1);
+            } else {
+              throw unaryErr || lastErr;
+            }
+          }
+        } else {
+          fallbackResp = await callGeminiWithRetry(() => generateDirectFallback('gemini-3.1-flash-lite'), 1);
+        }
+
+        const fallbackText = fallbackResp.text ?? '';
+        if (fallbackText) {
+          accumulated = fallbackText;
+          const visible = accumulated
+            .replace(/<mideo_proposed_code[\s\S]*$/i, '')
+            .replace(/<mideo_workspace_files\b[\s\S]*$/i, '')
+            .replace(/<mideo_action\b[\s\S]*$/i, '')
+            .trimEnd();
+          sendEvent({ type: 'snapshot', text: visible });
+        }
       }
 
       if (!clientClosed) {
         const extracted = extractStructuredWorkspaceTags(accumulated);
         const sources = Array.from(sourcesMap.values()).slice(0, 8);
+        const fallbackNote =
+          extracted.proposedFiles || (extracted.proposedCode && extracted.proposedCode.code)
+            ? 'Generated the requested workspace code below.'
+            : 'No response generated.';
         sendEvent({
           type: 'done',
-          reply: extracted.cleanReply || 'No response generated.',
+          reply: extracted.cleanReply || fallbackNote,
           ...(extracted.proposedCode && extracted.proposedCode.code ? { proposedCode: extracted.proposedCode } : {}),
           ...(extracted.proposedFiles ? { proposedFiles: extracted.proposedFiles } : {}),
           ...(extracted.actions ? { actions: extracted.actions } : {}),
           ...(sources.length > 0 ? { sources } : {}),
           mode,
         });
-        res.end();
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Mideo AI streaming request failed.';
-      sendEvent({ type: 'error', error: `Mideo AI request failed: ${message}` });
-      if (!res.writableEnded) res.end();
+      if (!clientClosed) {
+        sendEvent({ type: 'error', error: formatGeminiErrorMessage(err) });
+      }
+    } finally {
+      clearInterval(keepaliveTimer);
+      if (!res.writableEnded) {
+        res.end();
+      }
     }
   });
 
@@ -1591,55 +1731,70 @@ async function startServer() {
       return;
     }
 
-    try {
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents,
-          config: {
-            systemInstruction:
-              systemInstruction +
-              ' If proposing replacement code for the user\'s active file, include it in proposedCode. If building or updating multiple files, include them in proposedFiles.',
-            thinkingConfig: { thinkingLevel },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                reply: {
-                  type: Type.STRING,
-                  description: 'Clear markdown response with syntax-highlighted code blocks where helpful.',
+    const generateJsonWithModel = (modelName: string) =>
+      ai.models.generateContent({
+        model: modelName,
+        contents,
+        config: {
+          systemInstruction:
+            systemInstruction +
+            ' If proposing replacement code for the user\'s active file, include it in proposedCode. If building or updating multiple files, include them in proposedFiles.',
+          ...(modelName === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel } } : {}),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: {
+                type: Type.STRING,
+                description: 'Clear markdown response with syntax-highlighted code blocks where helpful.',
+              },
+              proposedCode: {
+                type: Type.OBJECT,
+                description: 'Optional proposed replacement code for the active editor file when relevant in debug/build/review modes.',
+                properties: {
+                  filename: { type: Type.STRING },
+                  language: { type: Type.STRING },
+                  code: { type: Type.STRING },
                 },
-                proposedCode: {
+              },
+              proposedFiles: {
+                type: Type.ARRAY,
+                description: 'Optional multi-file project output when creating or updating multiple files.',
+                items: {
                   type: Type.OBJECT,
-                  description: 'Optional proposed replacement code for the active editor file when relevant in debug/build/review modes.',
                   properties: {
                     filename: { type: Type.STRING },
+                    folder: { type: Type.STRING },
                     language: { type: Type.STRING },
                     code: { type: Type.STRING },
                   },
-                },
-                proposedFiles: {
-                  type: Type.ARRAY,
-                  description: 'Optional multi-file project output when creating or updating multiple files.',
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      filename: { type: Type.STRING },
-                      folder: { type: Type.STRING },
-                      language: { type: Type.STRING },
-                      code: { type: Type.STRING },
-                    },
-                    required: ['filename', 'language', 'code'],
-                  },
+                  required: ['filename', 'language', 'code'],
                 },
               },
-              required: ['reply'],
             },
+            required: ['reply'],
           },
-        }),
-      );
+        },
+      });
 
-      const rawText = (response.text ?? '').trim();
+    try {
+      let response;
+      try {
+        response = await generateJsonWithModel('gemini-4-hydrogen');
+      } catch (primaryErr) {
+        const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr || '');
+        if (/RESOURCE_EXHAUSTED|UNAVAILABLE|429|503|high demand/i.test(msg)) {
+          response = await callGeminiWithRetry(() => generateJsonWithModel('gemini-3.1-flash-lite'), 1);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      const rawText = (response.text ?? '')
+        .trim()
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
       let parsed: {
         reply: string;
         proposedCode?: { filename: string; language: string; code: string };
@@ -1647,13 +1802,31 @@ async function startServer() {
       };
       try {
         parsed = JSON.parse(rawText);
+        if (!parsed.reply && (parsed.proposedCode?.code || (parsed.proposedFiles && parsed.proposedFiles.length > 0))) {
+          parsed.reply = 'Generated the requested workspace code below.';
+        }
       } catch {
         parsed = { reply: rawText || 'No response generated.' };
       }
       res.json(parsed);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'AI request failed.';
-      res.status(502).json({ error: `Mideo AI request failed: ${message}` });
+      const raw = err instanceof Error ? err.message : 'AI request failed.';
+      const status = /API_KEY_INVALID|PERMISSION_DENIED|403/.test(raw)
+        ? 403
+        : /RESOURCE_EXHAUSTED|429/.test(raw)
+          ? 429
+          : /UNAVAILABLE|503|high demand/i.test(raw)
+            ? 503
+            : 502;
+      const message =
+        status === 403
+          ? 'Mideo AI key check failed. Verify GEMINI_API_KEY in Settings > Secrets.'
+          : status === 429
+            ? 'Mideo AI is temporarily busy (rate/quota limit). Please retry in a moment or configure a billing-enabled key in Settings > Secrets.'
+            : status === 503
+              ? 'Mideo AI is experiencing temporary high demand. Please retry in a few seconds.'
+              : `Mideo AI request failed: ${raw}`;
+      res.status(status).json({ error: message });
     }
   });
 
@@ -1936,6 +2109,318 @@ print("__MIDEOCODE_RESULT__" + json.dumps(_out))
     }
 
     res.status(400).json({ error: `Unsupported challenge language: ${language}` });
+  });
+
+  // -------------------------------------------------------------------------
+  // Skill Certifications & Capstone Exams (3-Part Authoritative Evaluation)
+  // -------------------------------------------------------------------------
+  function evaluateCapstoneChallengeCode(
+    challenge: (typeof CAPSTONE_EXAMS)[number]['part2Challenge'],
+    code: string,
+  ) {
+    const cleanCode = typeof code === 'string' ? code : '';
+    if (!cleanCode.trim() || cleanCode.length > 50_000) {
+      return {
+        passed: false,
+        passedCount: 0,
+        totalCount: challenge.testCases.length,
+        executionMs: 0,
+        results: challenge.testCases.map((tc, idx) => ({
+          index: idx + 1,
+          passed: false,
+          input: tc.input,
+          expected: tc.expectedLabel,
+          actual: 'No code submitted',
+          error: 'Submission code must be non-empty.',
+        })),
+      };
+    }
+
+    if (challenge.language === 'javascript') {
+      const results = [];
+      let totalMs = 0;
+      let passedCount = 0;
+
+      for (let i = 0; i < challenge.testCases.length; i++) {
+        const tc = challenge.testCases[i];
+        const serializedArgs = JSON.stringify(tc.args);
+        const driver = `
+          (function() {
+            if (typeof ${challenge.functionName} !== 'function') {
+              throw new Error('Expected function "${challenge.functionName}" to be defined.');
+            }
+            const __args = ${serializedArgs};
+            const __before = JSON.stringify(__args);
+            const __res = ${challenge.functionName}(...__args);
+            if (JSON.stringify(__args) !== __before) {
+              throw new Error('Input arguments were mutated in-place. Avoid mutating inputs.');
+            }
+            return __res;
+          })();
+        `;
+        const run = runIsolatedJavaScript(cleanCode, driver);
+        totalMs += run.executionMs;
+        const passed = !run.error && deepEqual(run.result, tc.expected);
+        if (passed) passedCount += 1;
+
+        results.push({
+          index: i + 1,
+          passed,
+          input: tc.input,
+          expected: tc.expectedLabel,
+          actual: run.error ? 'Error' : JSON.stringify(run.result),
+          error: run.error,
+        });
+      }
+
+      return {
+        passed: passedCount === challenge.testCases.length,
+        passedCount,
+        totalCount: challenge.testCases.length,
+        executionMs: totalMs,
+        results,
+      };
+    }
+
+    if (challenge.language === 'python') {
+      if (!pythonAvailable) {
+        return {
+          passed: false,
+          passedCount: 0,
+          totalCount: challenge.testCases.length,
+          executionMs: 0,
+          results: challenge.testCases.map((tc, idx) => ({
+            index: idx + 1,
+            passed: false,
+            input: tc.input,
+            expected: tc.expectedLabel,
+            actual: 'Error',
+            error: 'Python 3 runtime is unavailable on this server.',
+          })),
+        };
+      }
+
+      const serializedTests = JSON.stringify(
+        challenge.testCases.map((t) => ({
+          input: t.input,
+          args: t.args,
+          expected: t.expected,
+          expectedLabel: t.expectedLabel,
+        })),
+      );
+
+      const runner = `
+import json
+import copy
+import builtins as _b
+_blocked = {"os", "sys", "subprocess", "socket", "shutil", "pathlib", "http", "urllib"}
+_orig_import = _b.__import__
+def _safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name.split(".")[0] in _blocked:
+        raise ImportError(f"Module {name!r} is disabled in isolated sandbox")
+    return _orig_import(name, globals, locals, fromlist, level)
+_b.__import__ = _safe_import
+
+${cleanCode}
+
+def _strict_equal(a, b):
+    if type(a) is bool or type(b) is bool:
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_strict_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_strict_equal(a[k], b[k]) for k in a)
+    return a == b
+
+_tests = json.loads(${JSON.stringify(serializedTests)})
+_out = []
+for _idx, _t in enumerate(_tests):
+    try:
+        _fn = globals().get("${challenge.functionName}")
+        if not callable(_fn):
+            raise NameError("Expected function ${challenge.functionName}")
+        _args_copy = copy.deepcopy(_t["args"])
+        _actual = _fn(*_args_copy)
+        _ok = _strict_equal(_actual, _t["expected"])
+        _out.append({
+            "index": _idx + 1,
+            "passed": bool(_ok),
+            "input": _t["input"],
+            "expected": _t["expectedLabel"],
+            "actual": json.dumps(_actual),
+        })
+    except Exception as _e:
+        _out.append({
+            "index": _idx + 1,
+            "passed": False,
+            "input": _t["input"],
+            "expected": _t["expectedLabel"],
+            "actual": "Error",
+            "error": str(_e),
+        })
+print("__MIDEOCODE_CERT_RESULT__" + json.dumps(_out))
+`;
+
+      const outcome = runIsolatedPython(runner);
+      const marker = '__MIDEOCODE_CERT_RESULT__';
+      const markerIdx = outcome.stdout.lastIndexOf(marker);
+      if (markerIdx === -1) {
+        return {
+          passed: false,
+          passedCount: 0,
+          totalCount: challenge.testCases.length,
+          executionMs: outcome.executionMs,
+          results: challenge.testCases.map((tc, idx) => ({
+            index: idx + 1,
+            passed: false,
+            input: tc.input,
+            expected: tc.expectedLabel,
+            actual: 'Error',
+            error: outcome.stderr || 'Runtime error in Python code.',
+          })),
+        };
+      }
+
+      try {
+        const parsed = JSON.parse(outcome.stdout.slice(markerIdx + marker.length).trim()) as Array<{
+          index: number;
+          passed: boolean;
+          input: string;
+          expected: string;
+          actual: string;
+          error?: string;
+        }>;
+        const passedCount = parsed.filter((r) => r.passed).length;
+        return {
+          passed: passedCount === challenge.testCases.length,
+          passedCount,
+          totalCount: challenge.testCases.length,
+          executionMs: outcome.executionMs,
+          results: parsed,
+        };
+      } catch {
+        return {
+          passed: false,
+          passedCount: 0,
+          totalCount: challenge.testCases.length,
+          executionMs: outcome.executionMs,
+          results: challenge.testCases.map((tc, idx) => ({
+            index: idx + 1,
+            passed: false,
+            input: tc.input,
+            expected: tc.expectedLabel,
+            actual: 'Parse Error',
+            error: outcome.stderr || 'Malformed output from Python test runner.',
+          })),
+        };
+      }
+    }
+
+    return {
+      passed: false,
+      passedCount: 0,
+      totalCount: challenge.testCases.length,
+      executionMs: 0,
+      results: [],
+    };
+  }
+
+  app.post('/api/certifications/evaluate', requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.uid || req.ip || 'anon';
+    if (!checkRateLimit(`cert-eval:${uid}`, 40, 60_000)) {
+      res.status(429).json({ error: 'Too many test runs. Please wait a moment.' });
+      return;
+    }
+
+    const { examId, part, code } = req.body as {
+      examId?: string;
+      part?: 2 | 3;
+      code?: string;
+    };
+
+    const exam = CAPSTONE_EXAMS.find((e) => e.id === examId);
+    if (!exam || (part !== 2 && part !== 3)) {
+      res.status(404).json({ error: 'Certification challenge not found.' });
+      return;
+    }
+
+    const challenge = part === 2 ? exam.part2Challenge : exam.part3Challenge;
+    const evaluation = evaluateCapstoneChallengeCode(challenge, code || '');
+    res.json({ examId, part, ...evaluation });
+  });
+
+  app.post('/api/certifications/grade', requireAuth, (req: AuthedRequest, res: Response) => {
+    const uid = req.uid || req.ip || 'anon';
+    if (!checkRateLimit(`cert-grade:${uid}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Too many exam submissions. Please wait a moment.' });
+      return;
+    }
+
+    const { examId, answers, part2Code, part3Code } = req.body as {
+      examId?: string;
+      answers?: Record<string, number>;
+      part2Code?: string;
+      part3Code?: string;
+    };
+
+    const exam = CAPSTONE_EXAMS.find((e) => e.id === examId);
+    if (!exam) {
+      res.status(404).json({ error: 'Capstone exam not found.' });
+      return;
+    }
+
+    const ansMap = answers && typeof answers === 'object' ? answers : {};
+    let part1Correct = 0;
+    for (const q of exam.questions) {
+      if (ansMap[q.id] === q.correctIndex) {
+        part1Correct += 1;
+      }
+    }
+    const part1Total = exam.questions.length;
+    const part1ScorePct = Math.round((part1Correct / Math.max(1, part1Total)) * 100);
+
+    const part2Eval = evaluateCapstoneChallengeCode(exam.part2Challenge, part2Code || '');
+    const part2ScorePct = Math.round(
+      (part2Eval.passedCount / Math.max(1, part2Eval.totalCount)) * 100,
+    );
+
+    const part3Eval = evaluateCapstoneChallengeCode(exam.part3Challenge, part3Code || '');
+    const part3ScorePct = Math.round(
+      (part3Eval.passedCount / Math.max(1, part3Eval.totalCount)) * 100,
+    );
+
+    // Weighted accurate composite score: 50% Part 1 (25 MCQs) + 25% Part 2 + 25% Part 3
+    const compositeScorePct = Math.round(
+      part1ScorePct * 0.5 + part2ScorePct * 0.25 + part3ScorePct * 0.25,
+    );
+    const passed = compositeScorePct >= exam.passingScorePct;
+
+    let grade: 'Pass' | 'Distinction' | 'High Honors' = 'Pass';
+    if (compositeScorePct >= 90) {
+      grade = 'High Honors';
+    } else if (compositeScorePct >= 80) {
+      grade = 'Distinction';
+    }
+
+    res.json({
+      examId: exam.id,
+      passed,
+      grade,
+      compositeScorePct,
+      part1: {
+        correctCount: part1Correct,
+        totalCount: part1Total,
+        scorePct: part1ScorePct,
+      },
+      part2: part2Eval,
+      part2ScorePct,
+      part3: part3Eval,
+      part3ScorePct,
+    });
   });
 
   // -------------------------------------------------------------------------

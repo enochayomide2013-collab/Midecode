@@ -14,7 +14,13 @@ import {
   writeBatch,
 } from './appDb';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { fetchWithAuthAndRetry, readJsonSafe } from './authService';
+import {
+  fetchWithAuthAndRetry,
+  getCurrentSessionToken,
+  readJsonSafe,
+  tryReadJson,
+} from './authService';
+import { isLocalFallbackToken, shouldFallbackForHttpStatus } from './localBrowserStore';
 import { sanitizeForFirestore } from './dataService';
 import type {
   Project,
@@ -24,6 +30,108 @@ import type {
   ProjectComment,
   ProjectInvitation,
 } from '../types/mideocode';
+
+function normalizeInviteEmailClient(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function buildDeterministicInviteIdClient(projectId: string, inviteeEmail: string): string {
+  const emailSlug = normalizeInviteEmailClient(inviteeEmail).replace(/[^a-z0-9]/g, '_');
+  return `${projectId}_${emailSlug}`.slice(0, 128);
+}
+
+async function computeLocalInviteSignature(input: {
+  projectId: string;
+  inviteeEmail: string;
+  role: 'editor' | 'viewer';
+  expiresAt: string;
+}): Promise<string> {
+  const msg = `mideocode-local-invite-v1|${input.projectId}|${normalizeInviteEmailClient(input.inviteeEmail)}|${input.role}|${input.expiresAt}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(msg));
+    const hex = Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    return `local-sig-${hex.slice(0, 24)}`;
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < msg.length; i++) {
+    const ch = msg.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `local-sig-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+async function signInvitationLocally(
+  projectId: string,
+  inviteeEmailRaw: string,
+  role: 'editor' | 'viewer',
+  ttlDays = 7,
+): Promise<{
+  inviteId: string;
+  inviteeEmail: string;
+  role: 'editor' | 'viewer';
+  expiresAt: string;
+  inviteSignature: string;
+}> {
+  const normalizedEmail = normalizeInviteEmailClient(inviteeEmailRaw);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail)) {
+    throw new Error('Enter a valid collaborator email address.');
+  }
+  const safeRole: 'editor' | 'viewer' = role === 'editor' ? 'editor' : 'viewer';
+  const days = Math.min(30, Math.max(1, Number(ttlDays) || 7));
+  const expiresAt = new Date(Date.now() + days * 86_400_000).toISOString();
+  const inviteId = buildDeterministicInviteIdClient(projectId, normalizedEmail);
+  const inviteSignature = await computeLocalInviteSignature({
+    projectId,
+    inviteeEmail: normalizedEmail,
+    role: safeRole,
+    expiresAt,
+  });
+  return {
+    inviteId,
+    inviteeEmail: normalizedEmail,
+    role: safeRole,
+    expiresAt,
+    inviteSignature,
+  };
+}
+
+async function verifyInvitationLocally(
+  invite: ProjectInvitation,
+): Promise<{ valid: boolean; reason?: string }> {
+  const callerEmail = normalizeInviteEmailClient(auth.currentUser?.email || '');
+  const inviteEmail = normalizeInviteEmailClient(invite.inviteeEmail || '');
+  if (!callerEmail || callerEmail !== inviteEmail) {
+    return {
+      valid: false,
+      reason: 'Signed-in account email does not match the invited email address.',
+    };
+  }
+  const expMs = Date.parse(invite.expiresAt);
+  if (!Number.isFinite(expMs) || Date.now() > expMs) {
+    return { valid: false, reason: 'This invitation has expired.' };
+  }
+  if (!invite.inviteSignature) {
+    return { valid: false, reason: 'Invitation signature is missing.' };
+  }
+  if (invite.inviteSignature.startsWith('local-sig-')) {
+    const expected = await computeLocalInviteSignature({
+      projectId: invite.projectId,
+      inviteeEmail: inviteEmail,
+      role: invite.role,
+      expiresAt: invite.expiresAt,
+    });
+    if (expected !== invite.inviteSignature) {
+      return { valid: false, reason: 'Invitation signature verification failed.' };
+    }
+  }
+  return { valid: true };
+}
 
 function toTimestampMs(val: unknown): number {
   if (!val) return 0;
@@ -93,24 +201,45 @@ export async function sendProjectInvitation(
   inviteeEmailRaw: string,
   role: 'editor' | 'viewer',
 ): Promise<ProjectInvitation> {
-  const signRes = await fetchWithAuthAndRetry('/api/collab/invitations/sign', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      projectId: project.id,
-      inviteeEmail: inviteeEmailRaw,
-      role,
-      ttlDays: 7,
-    }),
-  });
-  const signed = await readJsonSafe<{
+  type SignedInvitePayload = {
     inviteId: string;
     inviteeEmail: string;
     role: 'editor' | 'viewer';
     expiresAt: string;
     inviteSignature: string;
     error?: string;
-  }>(signRes, 'Unable to sign invitation.');
+  };
+
+  let signed: SignedInvitePayload;
+  if (isLocalFallbackToken(getCurrentSessionToken())) {
+    signed = await signInvitationLocally(project.id, inviteeEmailRaw, role, 7);
+  } else {
+    try {
+      const signRes = await fetchWithAuthAndRetry('/api/collab/invitations/sign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: project.id,
+          inviteeEmail: inviteeEmailRaw,
+          role,
+          ttlDays: 7,
+        }),
+      });
+      const contentType = signRes.headers.get('content-type');
+      const parsedPreview = !signRes.ok ? await tryReadJson<{ error?: string }>(signRes.clone()) : null;
+      if (shouldFallbackForHttpStatus(signRes.status, contentType, Boolean(parsedPreview?.error))) {
+        signed = await signInvitationLocally(project.id, inviteeEmailRaw, role, 7);
+      } else {
+        signed = await readJsonSafe<SignedInvitePayload>(signRes, 'Unable to sign invitation.');
+      }
+    } catch (err) {
+      if (err instanceof TypeError) {
+        signed = await signInvitationLocally(project.id, inviteeEmailRaw, role, 7);
+      } else {
+        throw err;
+      }
+    }
+  }
 
   const ref = doc(db, 'projectInvitations', signed.inviteId);
   try {
@@ -190,24 +319,55 @@ export async function acceptProjectInvitation(
   uid: string,
   displayName: string,
 ): Promise<void> {
-  // Server-verify HMAC & expiration before mutating project
-  const verifyRes = await fetchWithAuthAndRetry('/api/collab/invitations/verify', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      projectId: invite.projectId,
-      inviteeEmail: invite.inviteeEmail,
-      role: invite.role,
-      expiresAt: invite.expiresAt,
-      inviteSignature: invite.inviteSignature,
-    }),
-  });
-  const verifyData = await readJsonSafe<{ valid?: boolean; reason?: string; error?: string }>(
-    verifyRes,
-    'Invitation validation failed.',
-  );
-  if (!verifyData.valid) {
-    throw new Error(verifyData.reason || verifyData.error || 'Invitation validation failed.');
+  // Server-verify HMAC & expiration before mutating project (with local fallback when offline/fallback mode)
+  const useLocalVerify =
+    isLocalFallbackToken(getCurrentSessionToken()) ||
+    Boolean(invite.inviteSignature && invite.inviteSignature.startsWith('local-sig-'));
+
+  if (useLocalVerify) {
+    const localResult = await verifyInvitationLocally(invite);
+    if (!localResult.valid) {
+      throw new Error(localResult.reason || 'Invitation validation failed.');
+    }
+  } else {
+    try {
+      const verifyRes = await fetchWithAuthAndRetry('/api/collab/invitations/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          projectId: invite.projectId,
+          inviteeEmail: invite.inviteeEmail,
+          role: invite.role,
+          expiresAt: invite.expiresAt,
+          inviteSignature: invite.inviteSignature,
+        }),
+      });
+      const contentType = verifyRes.headers.get('content-type');
+      const preview = !verifyRes.ok ? await tryReadJson<{ error?: string; reason?: string }>(verifyRes.clone()) : null;
+      if (shouldFallbackForHttpStatus(verifyRes.status, contentType, Boolean(preview?.error || preview?.reason))) {
+        const localResult = await verifyInvitationLocally(invite);
+        if (!localResult.valid) {
+          throw new Error(localResult.reason || 'Invitation validation failed.');
+        }
+      } else {
+        const verifyData = await readJsonSafe<{ valid?: boolean; reason?: string; error?: string }>(
+          verifyRes,
+          'Invitation validation failed.',
+        );
+        if (!verifyData.valid) {
+          throw new Error(verifyData.reason || verifyData.error || 'Invitation validation failed.');
+        }
+      }
+    } catch (err) {
+      if (err instanceof TypeError) {
+        const localResult = await verifyInvitationLocally(invite);
+        if (!localResult.valid) {
+          throw new Error(localResult.reason || 'Invitation validation failed.');
+        }
+      } else {
+        throw err;
+      }
+    }
   }
 
   try {

@@ -655,8 +655,8 @@ export async function logoutReal(): Promise<void> {
   }
 }
 
-export async function getIdTokenHeader(_forceRefresh = false): Promise<Record<string, string>> {
-  if (!memorySessionToken) {
+export async function getIdTokenHeader(forceRefresh = false): Promise<Record<string, string>> {
+  if (forceRefresh || !memorySessionToken) {
     await bootstrapAuthSession();
   }
   const headers: Record<string, string> = {

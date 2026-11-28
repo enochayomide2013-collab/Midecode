@@ -753,7 +753,7 @@ export function AcademyView() {
               Demonstrate Technical Mastery with Cryptographic Capstone Credentials
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              Earn cryptographically authenticated digital certificates to showcase your engineering capabilities. Each certification requires completing a timed 20-minute examination combining complex architectural scenario questions with a practical algorithmic implementation challenge verified against automated test suites.
+              Earn cryptographically authenticated digital certificates to showcase your engineering capabilities. Each certification requires completing a timed 45-minute, 3-part examination: 25 architectural theory questions (50%) followed by two hands-on wrong-code debugging &amp; correction labs (25% each) verified against automated test suites.
             </p>
           </div>
 
@@ -764,7 +764,7 @@ export function AcademyView() {
             </div>
             <div className="px-4 py-2.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
               <p className="text-xs text-slate-500">Assessment Format</p>
-              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Theory + Live Code</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">25 MCQs + 2 Bug Fixes</p>
             </div>
           </div>
         </div>
@@ -826,7 +826,7 @@ export function AcademyView() {
             Available Industry Capstone Certifications
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Select an examination to initiate your 20-minute timed evaluation session.
+            Select an examination to initiate your 45-minute timed 3-part evaluation session.
           </p>
         </div>
 
@@ -868,17 +868,23 @@ export function AcademyView() {
                   </div>
 
                   {/* Format Specs */}
-                  <div className="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400 p-3 rounded-xl bg-slate-50 dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800">
+                  <div className="grid grid-cols-3 gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400 p-3 rounded-xl bg-slate-50 dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800">
                     <div>
-                      <span className="text-slate-400 block text-[10px]">THEORY QUESTIONS</span>
+                      <span className="text-slate-400 block text-[10px]">PART 1 (50%)</span>
                       <span className="font-semibold text-slate-900 dark:text-white">
-                        {exam.questions.length} Architectural Scenarios
+                        {exam.questions.length} Questions
                       </span>
                     </div>
                     <div>
-                      <span className="text-slate-400 block text-[10px]">PRACTICAL CHALLENGE</span>
+                      <span className="text-slate-400 block text-[10px]">PART 2 (25%)</span>
                       <span className="font-semibold text-slate-900 dark:text-white uppercase">
-                        {exam.challenge.language} Implementation
+                        Fix {exam.part2Challenge.language} Bug
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-400 block text-[10px]">PART 3 (25%)</span>
+                      <span className="font-semibold text-slate-900 dark:text-white uppercase">
+                        Fix {exam.part3Challenge.language} Code
                       </span>
                     </div>
                   </div>

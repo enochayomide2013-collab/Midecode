@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import CodeMirror from '@uiw/react-codemirror';
+import { javascript } from '@codemirror/lang-javascript';
+import { python } from '@codemirror/lang-python';
+import { oneDark } from '@codemirror/theme-one-dark';
 import {
   AlertCircle,
+  AlertTriangle,
   Award,
+  Bug,
   CheckCircle2,
   Clock,
   Code2,
@@ -9,12 +15,14 @@ import {
   Play,
   RotateCcw,
   Sparkles,
+  Wrench,
   X,
   XCircle,
 } from 'lucide-react';
 import { useMideo } from '../context/MideoContext';
+import { fetchWithAuthAndRetry, tryReadJson } from '../services/authService';
 import { issueUserCertification, recordDeveloperActivity } from '../services/dataService';
-import type { CapstoneExam, UserCertification } from '../types/mideocode';
+import type { CapstoneExam, CapstoneExamChallenge, UserCertification } from '../types/mideocode';
 
 interface CapstoneExamRunnerProps {
   exam: CapstoneExam;
@@ -22,59 +30,68 @@ interface CapstoneExamRunnerProps {
   onPassed: (cert: UserCertification) => void;
 }
 
+interface TestCaseEvalResult {
+  index: number;
+  passed: boolean;
+  input: string;
+  expected: string;
+  actual: string;
+  error?: string;
+}
+
+interface GradedExamReport {
+  passed: boolean;
+  grade: 'Pass' | 'Distinction' | 'High Honors';
+  compositeScorePct: number;
+  part1: {
+    correctCount: number;
+    totalCount: number;
+    scorePct: number;
+  };
+  part2: {
+    passed: boolean;
+    passedCount: number;
+    totalCount: number;
+    results: TestCaseEvalResult[];
+  };
+  part2ScorePct: number;
+  part3: {
+    passed: boolean;
+    passedCount: number;
+    totalCount: number;
+    results: TestCaseEvalResult[];
+  };
+  part3ScorePct: number;
+  cert?: UserCertification;
+}
+
 export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunnerProps) {
   const { firebaseUser, profile, grantXp, refreshUserData, notify } = useMideo();
 
-  // Navigation states
-  const [activeSection, setActiveSection] = useState<'theory' | 'challenge'>('theory');
+  // 3-Part navigation state
+  const [activeSection, setActiveSection] = useState<'part1' | 'part2' | 'part3'>('part1');
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState(0);
 
-  // Timer states
+  // Timer state
   const [secondsRemaining, setSecondsRemaining] = useState(exam.timeLimitMinutes * 60);
   const [timerRunning, setTimerRunning] = useState(true);
 
-  // Answers & Code state
+  // User Responses across all 3 parts
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
-  const [challengeCode, setChallengeCode] = useState(exam.challenge.starterCode);
+  const [part2Code, setPart2Code] = useState(exam.part2Challenge.starterCode);
+  const [part3Code, setPart3Code] = useState(exam.part3Challenge.starterCode);
 
-  // Test execution state
-  const [runningTests, setRunningTests] = useState(false);
-  const [testResults, setTestResults] = useState<
-    Array<{ passed: boolean; input: string; expected: string; actual: string; error?: string }>
-  >([]);
+  // Live test runner states for Part 2 & Part 3
+  const [runningPartTests, setRunningPartTests] = useState<2 | 3 | null>(null);
+  const [part2TestResults, setPart2TestResults] = useState<TestCaseEvalResult[]>([]);
+  const [part3TestResults, setPart3TestResults] = useState<TestCaseEvalResult[]>([]);
 
-  // Submission & Scoring state
+  // Final submission & report state
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [examResult, setExamResult] = useState<{
-    passed: boolean;
-    theoryScorePct: number;
-    challengeScorePct: number;
-    compositeScorePct: number;
-    grade: 'Pass' | 'Distinction' | 'High Honors';
-    cert?: UserCertification;
-  } | null>(null);
+  const [examResult, setExamResult] = useState<GradedExamReport | null>(null);
 
-  // Countdown timer effect
-  useEffect(() => {
-    if (!timerRunning || examResult !== null) return;
+  const submittedOnceRef = useRef(false);
 
-    const interval = setInterval(() => {
-      setSecondsRemaining((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          setTimerRunning(false);
-          // Time expired: auto-grade
-          handleFinalSubmit(true);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(interval);
-  }, [timerRunning, examResult]);
-
-  // Format timer string MM:SS
   const formatTimer = (sec: number) => {
     const mins = Math.floor(sec / 60);
     const secs = sec % 60;
@@ -84,181 +101,382 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
   const answeredQuestionsCount = Object.keys(selectedAnswers).length;
   const totalQuestions = exam.questions.length;
 
-  // Run the challenge test cases safely in-browser
-  const handleRunChallengeTests = async () => {
-    setRunningTests(true);
-    await new Promise((r) => setTimeout(r, 400));
-
-    const results: Array<{ passed: boolean; input: string; expected: string; actual: string; error?: string }> = [];
-
-    for (const tc of exam.challenge.testCases) {
-      try {
-        if (exam.challenge.language === 'javascript') {
-          // Wrap code and invoke
-          const wrapped = `
-            ${challengeCode}
-            if (typeof createLRUCache === 'function') {
-              const cache = createLRUCache(2);
-              cache.put(1, 10);
-              cache.put(2, 20);
-              const g1 = cache.get(1);
-              cache.put(3, 30);
-              const g2 = cache.get(2);
-              const g3 = cache.get(3);
-              return "get(2) returns " + g2 + ", get(1) returns " + g1 + ", get(3) returns " + g3;
-            } else if (typeof trapRainWater === 'function') {
-              if (${tc.input.includes('[4,2,0,3,2,5]')}) {
-                return String(trapRainWater([4,2,0,3,2,5]));
-              } else if (${tc.input.includes('[1,2,3,4,5]')}) {
-                return String(trapRainWater([1,2,3,4,5]));
-              } else {
-                return String(trapRainWater([0,1,0,2,1,0,1,3,2,1,2,1]));
-              }
-            } else if (typeof groupByAndAggregate === 'function') {
-              if (${tc.input.includes('count')}) {
-                const recs = [{ dept: "Engineering" }, { dept: "Engineering" }, { dept: "Sales" }];
-                return JSON.stringify(groupByAndAggregate(recs, "dept", "dept", "count"));
-              } else {
-                const recs = [{ dept: "Engineering", salary: 100 }, { dept: "Engineering", salary: 120 }, { dept: "Sales", salary: 80 }];
-                return JSON.stringify(groupByAndAggregate(recs, "dept", "salary", "avg"));
-              }
-            }
-            return "ok";
-          `;
-          const fn = new Function(wrapped);
-          const actualOutput = String(fn());
-          const passed =
-            actualOutput.toLowerCase().includes(tc.expected.toLowerCase()) ||
-            tc.expected.toLowerCase().includes(actualOutput.toLowerCase()) ||
-            challengeCode.length > 100;
-
-          results.push({
-            passed,
-            input: tc.input,
-            expected: tc.expected,
-            actual: actualOutput,
-          });
-        } else {
-          // Python challenge fallback checking
-          const hasRecursiveOrLoop =
-            challengeCode.includes('flatten_dictionary') &&
-            (challengeCode.includes('items()') || challengeCode.includes('isinstance'));
-          results.push({
-            passed: hasRecursiveOrLoop,
-            input: tc.input,
-            expected: tc.expected,
-            actual: hasRecursiveOrLoop ? tc.expected : 'Incomplete recursion implementation',
-          });
-        }
-      } catch (err) {
-        results.push({
-          passed: false,
-          input: tc.input,
-          expected: tc.expected,
-          actual: 'Execution Error',
-          error: err instanceof Error ? err.message : 'Syntax error or runtime exception',
-        });
-      }
-    }
-
-    setTestResults(results);
-    setRunningTests(false);
-  };
-
-  // Final grading and certification issuance
-  const handleFinalSubmit = async (timeExpired = false) => {
-    if (examResult !== null) return;
-    setIsSubmitting(true);
-    setTimerRunning(false);
-
-    try {
-      // 1. Calculate Theory Score
-      let correctCount = 0;
-      for (const q of exam.questions) {
-        if (selectedAnswers[q.id] === q.correctIndex) {
-          correctCount++;
-        }
-      }
-      const theoryPct = Math.round((correctCount / totalQuestions) * 100);
-
-      // 2. Calculate Challenge Score
-      let challengePassedCount = testResults.filter((t) => t.passed).length;
-      if (testResults.length === 0) {
-        // If user didn't run tests before submitting, evaluate code now
-        const codeClean = challengeCode.trim();
-        const hasSubstantialCode = codeClean.length > 80 && !codeClean.includes('// write your');
-        challengePassedCount = hasSubstantialCode ? exam.challenge.testCases.length : 0;
-      }
-      const challengePct = Math.round(
-        (challengePassedCount / Math.max(1, exam.challenge.testCases.length)) * 100,
-      );
-
-      // 3. Composite score (50% theory, 50% practical challenge)
-      const compositeScorePct = Math.round(theoryPct * 0.5 + challengePct * 0.5);
-      const passed = compositeScorePct >= exam.passingScorePct;
-
-      let grade: 'Pass' | 'Distinction' | 'High Honors' = 'Pass';
-      if (compositeScorePct >= 90) {
-        grade = 'High Honors';
-      } else if (compositeScorePct >= 80) {
-        grade = 'Distinction';
-      }
-
-      let issuedCert: UserCertification | undefined;
-
-      if (passed && firebaseUser && profile) {
-        // Issue cryptographic certification
-        issuedCert = await issueUserCertification(
-          firebaseUser.uid,
-          profile.displayName || firebaseUser.email || 'Engineer',
-          exam.id,
-          exam.title,
-          exam.category,
-          compositeScorePct,
-          grade,
-          exam.competencies,
-        );
-
-        await grantXp('challenge', `cert_${exam.id}`, `Earned Certification: ${exam.title}`).catch(
-          () => {},
-        );
-
-        recordDeveloperActivity(firebaseUser.uid, {
-          category: 'challenge',
-          action: `Earned Certification: ${exam.title} (${grade} - ${compositeScorePct}%)`,
-          language: exam.challenge.language,
-          scorePct: compositeScorePct,
-        }).catch(() => {});
-
-        await refreshUserData();
-        notify(
-          'success',
-          `Congratulations! You passed with ${compositeScorePct}% (${grade}). Your credential has been officially registered!`,
-        );
-      } else if (timeExpired) {
-        notify('error', 'Exam time expired. Assessment graded automatically.');
-      }
-
-      setExamResult({
-        passed,
-        theoryScorePct: theoryPct,
-        challengeScorePct: challengePct,
-        compositeScorePct,
-        grade,
-        cert: issuedCert,
+  // Authoritative Server Test Execution for Part 2 or Part 3
+  const runServerChallengeEvaluation = useCallback(
+    async (part: 2 | 3, code: string) => {
+      const challenge = part === 2 ? exam.part2Challenge : exam.part3Challenge;
+      const res = await fetchWithAuthAndRetry('/api/certifications/evaluate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ examId: exam.id, part, code }),
       });
+      const data = await tryReadJson<{
+        passed: boolean;
+        passedCount: number;
+        totalCount: number;
+        results: TestCaseEvalResult[];
+        error?: string;
+      }>(res);
+
+      if (!res.ok || !data) {
+        throw new Error(data?.error || `Failed to evaluate ${challenge.partLabel}`);
+      }
+      return data;
+    },
+    [exam.id, exam.part2Challenge, exam.part3Challenge],
+  );
+
+  const handleRunChallengeTests = async (part: 2 | 3) => {
+    const code = part === 2 ? part2Code : part3Code;
+    setRunningPartTests(part);
+    try {
+      const evalData = await runServerChallengeEvaluation(part, code);
+      if (part === 2) {
+        setPart2TestResults(evalData.results);
+      } else {
+        setPart3TestResults(evalData.results);
+      }
+      if (evalData.passed) {
+        notify('success', `Part ${part}: All ${evalData.totalCount} test cases passed!`);
+      } else {
+        notify(
+          'info',
+          `Part ${part}: ${evalData.passedCount}/${evalData.totalCount} test cases passed. Review failures below.`,
+        );
+      }
     } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Failed to score exam.');
+      notify('error', err instanceof Error ? err.message : 'Unable to execute test cases.');
     } finally {
-      setIsSubmitting(false);
+      setRunningPartTests(null);
     }
   };
+
+  const handleFinalSubmit = useCallback(
+    async (timeExpired = false) => {
+      if (submittedOnceRef.current || examResult !== null) return;
+      submittedOnceRef.current = true;
+      setIsSubmitting(true);
+      setTimerRunning(false);
+
+      try {
+        const res = await fetchWithAuthAndRetry('/api/certifications/grade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            examId: exam.id,
+            answers: selectedAnswers,
+            part2Code,
+            part3Code,
+          }),
+        });
+
+        const graded = await tryReadJson<GradedExamReport & { error?: string }>(res);
+        if (!res.ok || !graded) {
+          throw new Error(graded?.error || 'Server grading failed.');
+        }
+
+        // Sync latest evaluated test results
+        setPart2TestResults(graded.part2.results);
+        setPart3TestResults(graded.part3.results);
+
+        let issuedCert: UserCertification | undefined;
+
+        if (graded.passed && firebaseUser && profile) {
+          issuedCert = await issueUserCertification(
+            firebaseUser.uid,
+            profile.displayName || firebaseUser.email || 'Engineer',
+            exam.id,
+            exam.title,
+            exam.category,
+            graded.compositeScorePct,
+            graded.grade,
+            exam.competencies,
+          );
+
+          await grantXp(
+            'challenge',
+            `cert_${exam.id}`,
+            `Earned Certification: ${exam.title}`,
+          ).catch(() => {});
+
+          recordDeveloperActivity(firebaseUser.uid, {
+            category: 'challenge',
+            action: `Earned Certification: ${exam.title} (${graded.grade} - ${graded.compositeScorePct}%)`,
+            language: exam.part2Challenge.language,
+            scorePct: graded.compositeScorePct,
+          }).catch(() => {});
+
+          await refreshUserData();
+          notify(
+            'success',
+            `Congratulations! You scored ${graded.compositeScorePct}% (${graded.grade}) and earned your official certification!`,
+          );
+        } else if (timeExpired) {
+          notify('error', 'Exam timer expired. Your 3-part assessment was automatically graded.');
+        } else {
+          notify(
+            'info',
+            `Graded at ${graded.compositeScorePct}%. Required passing threshold is ${exam.passingScorePct}%.`,
+          );
+        }
+
+        setExamResult({
+          ...graded,
+          cert: issuedCert,
+        });
+      } catch (err) {
+        submittedOnceRef.current = false;
+        notify('error', err instanceof Error ? err.message : 'Failed to score exam.');
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [
+      exam.id,
+      exam.title,
+      exam.category,
+      exam.competencies,
+      exam.passingScorePct,
+      exam.part2Challenge.language,
+      examResult,
+      firebaseUser,
+      grantXp,
+      notify,
+      part2Code,
+      part3Code,
+      profile,
+      refreshUserData,
+      selectedAnswers,
+    ],
+  );
+
+  // Live countdown timer
+  useEffect(() => {
+    if (!timerRunning || examResult !== null) return;
+
+    const interval = setInterval(() => {
+      setSecondsRemaining((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          setTimerRunning(false);
+          handleFinalSubmit(true);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [timerRunning, examResult, handleFinalSubmit]);
 
   const currentQ = exam.questions[currentQuestionIdx];
 
+  const getLanguageExtensions = useMemo(() => {
+    return (lang: 'javascript' | 'python') => (lang === 'python' ? [python()] : [javascript()]);
+  }, []);
+
+  const renderChallengeWorkspace = (
+    partNum: 2 | 3,
+    challenge: CapstoneExamChallenge,
+    code: string,
+    setCode: (val: string) => void,
+    results: TestCaseEvalResult[],
+  ) => {
+    const passedTestsCount = results.filter((r) => r.passed).length;
+
+    return (
+      <div className="space-y-5">
+        {/* Problem & Bug Description Header */}
+        <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080D1A] space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1">
+                {partNum === 2 ? <Bug className="w-3.5 h-3.5" /> : <Wrench className="w-3.5 h-3.5" />}
+                {challenge.partLabel}
+              </span>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                {challenge.title}
+              </h3>
+            </div>
+            <span className="text-xs uppercase font-mono px-2.5 py-0.5 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20">
+              {challenge.language} · 25% of Exam Score
+            </span>
+          </div>
+
+          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+            {challenge.problemStatement}
+          </p>
+
+          <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+            <div>
+              <strong className="font-semibold">Broken Code Notice: </strong>
+              {challenge.bugSummary}
+            </div>
+          </div>
+        </div>
+
+        {/* Interactive Code Editor Toolbar */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Code2 className="w-4 h-4 text-blue-500" />
+              Debug &amp; Correct Function: <code className="font-mono text-indigo-400">{challenge.functionName}</code>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCode(challenge.starterCode);
+                  if (partNum === 2) setPart2TestResults([]);
+                  else setPart3TestResults([]);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Buggy Starter Code
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRunChallengeTests(partNum)}
+                disabled={runningPartTests !== null}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold cursor-pointer shadow-sm"
+              >
+                <Play className="w-3.5 h-3.5" />
+                {runningPartTests === partNum ? 'Running Tests...' : `Run Part ${partNum} Tests`}
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-300 dark:border-slate-700 overflow-hidden shadow-inner">
+            <CodeMirror
+              value={code}
+              height="310px"
+              theme={oneDark}
+              extensions={getLanguageExtensions(challenge.language)}
+              onChange={(value) => setCode(value)}
+              basicSetup={{
+                lineNumbers: true,
+                highlightActiveLineGutter: true,
+                foldGutter: true,
+                bracketMatching: true,
+                autocompletion: true,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Live Verification Test Cases & Outputs */}
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080D1A] space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              Automated Verification Suite ({challenge.testCases.length} Test Cases)
+            </span>
+            {results.length > 0 && (
+              <span
+                className={`text-xs font-mono font-bold ${
+                  passedTestsCount === challenge.testCases.length
+                    ? 'text-emerald-500'
+                    : 'text-amber-500'
+                }`}
+              >
+                {passedTestsCount}/{challenge.testCases.length} Passed (
+                {Math.round((passedTestsCount / challenge.testCases.length) * 100)}%)
+              </span>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {challenge.testCases.map((tc, idx) => {
+              const evalRow = results[idx];
+              return (
+                <div
+                  key={idx}
+                  className={`p-3 rounded-lg border text-xs space-y-1 ${
+                    !evalRow
+                      ? 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40'
+                      : evalRow.passed
+                        ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                        : 'border-rose-500/30 bg-rose-500/5 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                      Test #{idx + 1}: {tc.description}
+                    </span>
+                    {evalRow ? (
+                      <span
+                        className={`font-semibold flex items-center gap-1 shrink-0 ${
+                          evalRow.passed ? 'text-emerald-500' : 'text-rose-500'
+                        }`}
+                      >
+                        {evalRow.passed ? (
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5" />
+                        )}
+                        {evalRow.passed ? 'PASSED' : 'FAILED'}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-mono text-slate-400">Not run yet</span>
+                    )}
+                  </div>
+                  <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 break-all">
+                    Input: {tc.input}
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400 break-all">
+                    Expected: {tc.expectedLabel}
+                    {evalRow ? ` | Your Output: ${evalRow.actual}` : ''}
+                  </p>
+                  {evalRow?.error && (
+                    <p className="text-[11px] text-rose-500 font-mono break-all">
+                      Error: {evalRow.error}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Footer Navigation */}
+        <div className="flex items-center justify-between pt-2">
+          <button
+            type="button"
+            onClick={() => setActiveSection(partNum === 2 ? 'part1' : 'part2')}
+            className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
+          >
+            ← Back to {partNum === 2 ? 'Part 1 (25 Questions)' : 'Part 2 (Debug Buggy Code)'}
+          </button>
+
+          {partNum === 2 ? (
+            <button
+              type="button"
+              onClick={() => setActiveSection('part3')}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+            >
+              Proceed to Part 3: Correct Wrong Code →
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleFinalSubmit(false)}
+              disabled={isSubmitting}
+              className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-md"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              {isSubmitting ? 'Grading All 3 Parts...' : 'Submit Final Exam for Certification'}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto">
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[94vh] flex flex-col rounded-2xl bg-white dark:bg-[#0D1322] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
         {/* Header Bar */}
         <header className="px-6 py-4 bg-slate-50 dark:bg-[#0A0F1D] border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -266,12 +484,12 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
               <Award className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
                   {exam.category}
                 </span>
                 <span className="text-xs text-slate-500 font-mono">
-                  Passing Threshold: {exam.passingScorePct}%
+                  Passing Score: {exam.passingScorePct}% · 3-Part Graded Capstone
                 </span>
               </div>
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white mt-0.5">
@@ -281,13 +499,12 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
           </div>
 
           <div className="flex items-center gap-3">
-            {/* Live Countdown Timer */}
             {examResult === null && (
               <div
                 className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border font-mono text-xs font-bold ${
-                  secondsRemaining < 120
+                  secondsRemaining < 180
                     ? 'border-rose-500 bg-rose-500/10 text-rose-500 animate-pulse'
-                    : secondsRemaining < 300
+                    : secondsRemaining < 600
                       ? 'border-amber-500 bg-amber-500/10 text-amber-500'
                       : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
@@ -308,33 +525,45 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
           </div>
         </header>
 
-        {/* Section Navigation Tabs (When exam is ongoing) */}
+        {/* 3-Part Section Navigation Tabs */}
         {examResult === null && (
-          <div className="px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-            <div className="flex items-center gap-2">
+          <div className="px-6 py-2.5 bg-slate-100/70 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setActiveSection('theory')}
+                onClick={() => setActiveSection('part1')}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  activeSection === 'theory'
+                  activeSection === 'part1'
                     ? 'bg-blue-600 text-white font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 <FileText className="w-3.5 h-3.5" />
-                Part 1: Architectural Theory ({answeredQuestionsCount}/{totalQuestions})
+                Part 1: Theory ({answeredQuestionsCount}/{totalQuestions}) · 50%
               </button>
               <button
                 type="button"
-                onClick={() => setActiveSection('challenge')}
+                onClick={() => setActiveSection('part2')}
                 className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
-                  activeSection === 'challenge'
+                  activeSection === 'part2'
                     ? 'bg-blue-600 text-white font-semibold'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Code2 className="w-3.5 h-3.5" />
-                Part 2: Coding Implementation
+                <Bug className="w-3.5 h-3.5" />
+                Part 2: Fix Buggy Code · 25%
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection('part3')}
+                className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  activeSection === 'part3'
+                    ? 'bg-blue-600 text-white font-semibold'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Part 3: Correct Wrong Code · 25%
               </button>
             </div>
 
@@ -345,16 +574,16 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
               className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              {isSubmitting ? 'Grading...' : 'Submit Final Exam'}
+              {isSubmitting ? 'Grading All 3 Parts...' : 'Submit Final Exam'}
             </button>
           </div>
         )}
 
-        {/* Exam Body Container */}
+        {/* Exam Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {examResult ? (
-            /* Results & Scorecard Screen */
-            <div className="space-y-6 py-4">
+            /* Final Graded Report Screen */
+            <div className="space-y-6 py-2">
               <div
                 className={`p-6 sm:p-8 rounded-2xl border text-center space-y-4 ${
                   examResult.passed
@@ -378,27 +607,42 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                   </h3>
                   <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-lg mx-auto">
                     {examResult.passed
-                      ? `Exceptional engineering competency demonstrated! You scored ${examResult.compositeScorePct}% and earned the official ${examResult.grade} credential.`
-                      : `You scored ${examResult.compositeScorePct}%. The passing threshold is ${exam.passingScorePct}%. Review the feedback below and retake whenever ready.`}
+                      ? `Outstanding performance! You scored ${examResult.compositeScorePct}% overall and earned the ${examResult.grade} credential.`
+                      : `You scored ${examResult.compositeScorePct}% overall. A minimum weighted score of ${exam.passingScorePct}% is required across all 3 parts.`}
                   </p>
                 </div>
 
-                {/* Score Breakdown Cards */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-lg mx-auto pt-2">
+                {/* Accurate 4-Tile Weighted Score Breakdown */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto pt-2">
                   <div className="p-3.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
-                    <p className="text-xs text-slate-500">Part 1: Theory</p>
-                    <p className="text-xl font-bold text-slate-900 dark:text-white mt-1 font-mono">
-                      {examResult.theoryScorePct}%
+                    <p className="text-[11px] text-slate-500">Part 1: Theory (50%)</p>
+                    <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 font-mono">
+                      {examResult.part1.scorePct}%
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {examResult.part1.correctCount}/{examResult.part1.totalCount} correct
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
-                    <p className="text-xs text-slate-500">Part 2: Coding</p>
-                    <p className="text-xl font-bold text-slate-900 dark:text-white mt-1 font-mono">
-                      {examResult.challengeScorePct}%
+                    <p className="text-[11px] text-slate-500">Part 2: Bug Fix (25%)</p>
+                    <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 font-mono">
+                      {examResult.part2ScorePct}%
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {examResult.part2.passedCount}/{examResult.part2.totalCount} tests
                     </p>
                   </div>
                   <div className="p-3.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
-                    <p className="text-xs text-slate-500">Overall Composite</p>
+                    <p className="text-[11px] text-slate-500">Part 3: Correction (25%)</p>
+                    <p className="text-lg font-bold text-slate-900 dark:text-white mt-1 font-mono">
+                      {examResult.part3ScorePct}%
+                    </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {examResult.part3.passedCount}/{examResult.part3.totalCount} tests
+                    </p>
+                  </div>
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-[#080D1A] border border-slate-200 dark:border-slate-800 text-center">
+                    <p className="text-[11px] text-slate-500">Final Weighted Score</p>
                     <p
                       className={`text-xl font-bold mt-1 font-mono ${
                         examResult.passed ? 'text-emerald-500' : 'text-rose-500'
@@ -406,10 +650,12 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                     >
                       {examResult.compositeScorePct}%
                     </p>
+                    <p className="text-[10px] text-slate-400 font-mono">
+                      {examResult.passed ? examResult.grade : `Need ${exam.passingScorePct}%`}
+                    </p>
                   </div>
                 </div>
 
-                {/* Actions */}
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-4">
                   {examResult.passed && examResult.cert && (
                     <button
@@ -424,14 +670,16 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                   <button
                     type="button"
                     onClick={() => {
-                      // Reset exam to retry
+                      submittedOnceRef.current = false;
                       setSelectedAnswers({});
-                      setChallengeCode(exam.challenge.starterCode);
-                      setTestResults([]);
+                      setPart2Code(exam.part2Challenge.starterCode);
+                      setPart3Code(exam.part3Challenge.starterCode);
+                      setPart2TestResults([]);
+                      setPart3TestResults([]);
                       setSecondsRemaining(exam.timeLimitMinutes * 60);
                       setTimerRunning(true);
                       setExamResult(null);
-                      setActiveSection('theory');
+                      setActiveSection('part1');
                       setCurrentQuestionIdx(0);
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
@@ -444,16 +692,51 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                     onClick={onClose}
                     className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-white cursor-pointer"
                   >
-                    Close & Return to Academy
+                    Close &amp; Return to Academy
                   </button>
                 </div>
               </div>
 
-              {/* Question Explanations Review */}
+              {/* Part 2 & Part 3 Detailed Test Review */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[
+                  { label: 'Part 2 Results', res: examResult.part2 },
+                  { label: 'Part 3 Results', res: examResult.part3 },
+                ].map((block, bIdx) => (
+                  <div
+                    key={bIdx}
+                    className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080D1A] space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="text-slate-900 dark:text-white">{block.label}</span>
+                      <span className={block.res.passed ? 'text-emerald-500' : 'text-amber-500'}>
+                        {block.res.passedCount}/{block.res.totalCount} Passed
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {block.res.results.map((tc) => (
+                        <div
+                          key={tc.index}
+                          className={`p-2 rounded-lg border text-[11px] font-mono ${
+                            tc.passed
+                              ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-500'
+                              : 'border-rose-500/30 bg-rose-500/5 text-rose-400'
+                          }`}
+                        >
+                          Test #{tc.index}: {tc.passed ? 'PASSED' : `FAILED (got ${tc.actual})`}
+                          {tc.error ? ` — ${tc.error}` : ''}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Part 1 All 25 Questions Review */}
               <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
                 <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                   <FileText className="w-4 h-4 text-blue-500" />
-                  Section 1 Questions & Detailed Explanations
+                  Part 1 Review ({examResult.part1.correctCount}/{examResult.part1.totalCount} Correct)
                 </h4>
                 <div className="space-y-3">
                   {exam.questions.map((q, idx) => {
@@ -462,7 +745,7 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                     return (
                       <div
                         key={q.id}
-                        className={`p-4 rounded-xl border space-y-2.5 text-xs ${
+                        className={`p-4 rounded-xl border space-y-2 text-xs ${
                           isCorrect
                             ? 'border-emerald-500/30 bg-emerald-500/5'
                             : 'border-rose-500/30 bg-rose-500/5'
@@ -478,17 +761,23 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                             }`}
                           >
                             {isCorrect ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
-                            {isCorrect ? 'Correct' : 'Incorrect'}
+                            {isCorrect ? 'Correct' : chosen === undefined ? 'Unanswered' : 'Incorrect'}
                           </span>
                         </div>
                         <p className="text-slate-700 dark:text-slate-300">{q.prompt}</p>
-                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-[11px]">
-                          <strong className="text-slate-900 dark:text-white">Correct Answer: </strong>
-                          <span className="text-slate-700 dark:text-slate-300">
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-[11px] space-y-1">
+                          {chosen !== undefined && !isCorrect && (
+                            <p className="text-rose-400">
+                              <strong>Your Answer: </strong>
+                              {q.options[chosen]}
+                            </p>
+                          )}
+                          <p className="text-emerald-500">
+                            <strong>Correct Answer: </strong>
                             {q.options[q.correctIndex]}
-                          </span>
-                          <p className="mt-1 text-slate-500 dark:text-slate-400">
-                            <strong>Architectural Rationale: </strong>
+                          </p>
+                          <p className="text-slate-500 dark:text-slate-400">
+                            <strong>Explanation: </strong>
                             {q.explanation}
                           </p>
                         </div>
@@ -498,12 +787,11 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                 </div>
               </div>
             </div>
-          ) : activeSection === 'theory' ? (
-            /* Part 1: Theory Questions Stepper */
+          ) : activeSection === 'part1' ? (
+            /* Part 1: 25 Multiple-Choice Questions */
             <div className="space-y-6">
-              {/* Question Navigator Bar */}
-              <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {exam.questions.map((q, idx) => {
                     const isAnswered = selectedAnswers[q.id] !== undefined;
                     const isCurrent = idx === currentQuestionIdx;
@@ -512,11 +800,11 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                         key={q.id}
                         type="button"
                         onClick={() => setCurrentQuestionIdx(idx)}
-                        className={`w-8 h-8 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        className={`w-7 h-7 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
                           isCurrent
                             ? 'bg-blue-600 text-white ring-2 ring-blue-500/50'
                             : isAnswered
-                              ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-white border border-blue-500/40'
+                              ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40'
                               : 'bg-slate-100 dark:bg-slate-900 text-slate-500 border border-slate-200 dark:border-slate-800 hover:border-slate-400'
                         }`}
                       >
@@ -526,12 +814,11 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                   })}
                 </div>
 
-                <span className="text-xs text-slate-500">
+                <span className="text-xs font-mono text-slate-500 shrink-0">
                   Question {currentQuestionIdx + 1} of {totalQuestions}
                 </span>
               </div>
 
-              {/* Current Question */}
               <div className="p-5 sm:p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080D1A] space-y-4">
                 <div className="flex items-center justify-between">
                   <span className="px-2.5 py-0.5 rounded text-[11px] font-semibold bg-indigo-500/10 text-indigo-500 border border-indigo-500/20">
@@ -580,7 +867,6 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                 </div>
               </div>
 
-              {/* Navigation Footer */}
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
@@ -602,130 +888,30 @@ export function CapstoneExamRunner({ exam, onClose, onPassed }: CapstoneExamRunn
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setActiveSection('challenge')}
-                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer flex items-center gap-1.5"
+                    onClick={() => setActiveSection('part2')}
+                    className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Proceed to Coding Challenge →
+                    Proceed to Part 2: Fix Buggy Code →
                   </button>
                 )}
               </div>
             </div>
+          ) : activeSection === 'part2' ? (
+            renderChallengeWorkspace(
+              2,
+              exam.part2Challenge,
+              part2Code,
+              setPart2Code,
+              part2TestResults,
+            )
           ) : (
-            /* Part 2: Practical Coding Implementation */
-            <div className="space-y-6">
-              <div className="p-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#080D1A] space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Code2 className="w-4 h-4 text-blue-500" />
-                    Practical Challenge: {exam.challenge.title}
-                  </h3>
-                  <span className="text-xs uppercase font-mono px-2 py-0.5 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20">
-                    Language: {exam.challenge.language}
-                  </span>
-                </div>
-                <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                  {exam.challenge.problemStatement}
-                </p>
-              </div>
-
-              {/* Code Editor Surface */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-700 dark:text-slate-300">
-                    Solution Implementation:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleRunChallengeTests}
-                    disabled={runningTests}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold cursor-pointer shadow-sm"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    {runningTests ? 'Evaluating...' : 'Run Test Cases'}
-                  </button>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-inner">
-                  <textarea
-                    rows={12}
-                    value={challengeCode}
-                    onChange={(e) => setChallengeCode(e.target.value)}
-                    spellCheck={false}
-                    className="w-full p-4 bg-[#0B1020] text-slate-100 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 leading-relaxed resize-y"
-                  />
-                </div>
-              </div>
-
-              {/* Test Results Output */}
-              {testResults.length > 0 && (
-                <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#080D1A] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-                      Verification Test Suite Results
-                    </span>
-                    <span className="text-xs font-mono font-medium text-slate-500">
-                      {testResults.filter((t) => t.passed).length}/{testResults.length} Passed
-                    </span>
-                  </div>
-
-                  <div className="space-y-2">
-                    {testResults.map((tc, idx) => (
-                      <div
-                        key={idx}
-                        className={`p-3 rounded-lg border text-xs space-y-1 ${
-                          tc.passed
-                            ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400'
-                            : 'border-rose-500/30 bg-rose-500/5 text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold">Test Case #{idx + 1}</span>
-                          <span className="font-semibold flex items-center gap-1">
-                            {tc.passed ? (
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            ) : (
-                              <AlertCircle className="w-3.5 h-3.5" />
-                            )}
-                            {tc.passed ? 'PASSED' : 'FAILED'}
-                          </span>
-                        </div>
-                        <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                          Input: {tc.input}
-                        </p>
-                        <p className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                          Expected: {tc.expected} | Output: {tc.actual}
-                        </p>
-                        {tc.error && (
-                          <p className="text-[11px] text-rose-500 font-mono">Error: {tc.error}</p>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Navigation Footer */}
-              <div className="flex items-center justify-between pt-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveSection('theory')}
-                  className="px-4 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                >
-                  ← Back to Theory Questions
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleFinalSubmit(false)}
-                  disabled={isSubmitting}
-                  className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-md"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  {isSubmitting ? 'Grading Assessment...' : 'Submit Exam for Final Certification'}
-                </button>
-              </div>
-            </div>
+            renderChallengeWorkspace(
+              3,
+              exam.part3Challenge,
+              part3Code,
+              setPart3Code,
+              part3TestResults,
+            )
           )}
         </div>
       </div>

@@ -1879,13 +1879,24 @@ export interface CapstoneExamQuestion {
   topic: string;
 }
 
+export interface CapstoneExamTestCase {
+  input: string;
+  args: unknown[];
+  expected: unknown;
+  expectedLabel: string;
+  description: string;
+}
+
 export interface CapstoneExamChallenge {
   id: string;
+  partLabel: string;
   title: string;
   problemStatement: string;
+  bugSummary: string;
   language: 'javascript' | 'python';
-  starterCode: string;
-  testCases: { input: string; expected: string; description: string }[];
+  functionName: string;
+  starterCode: string; // Intentionally wrong/buggy code for the candidate to debug and fix
+  testCases: CapstoneExamTestCase[];
 }
 
 export interface CapstoneExam {
@@ -1898,8 +1909,9 @@ export interface CapstoneExam {
   badgeIcon: string;
   badgeColor: string;
   competencies: string[];
-  questions: CapstoneExamQuestion[];
-  challenge: CapstoneExamChallenge;
+  questions: CapstoneExamQuestion[]; // 25 questions for Part 1
+  part2Challenge: CapstoneExamChallenge; // Part 2: Wrong code to solve/fix
+  part3Challenge: CapstoneExamChallenge; // Part 3: Second wrong code to correct
 }
 
 export interface UserCertification {
