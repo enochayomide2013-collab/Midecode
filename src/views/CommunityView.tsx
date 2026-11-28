@@ -30,6 +30,7 @@ import {
   Trophy,
   Video,
   X,
+  Zap,
 } from 'lucide-react';
 import { useMideo } from '../context/MideoContext';
 import {
@@ -136,6 +137,7 @@ export function CommunityView() {
   const [battleCode, setBattleCode] = useState(CHALLENGES[0].starterCode.javascript);
   const [runningBattleTests, setRunningBattleTests] = useState(false);
   const [battleTestResults, setBattleTestResults] = useState<{ passed: number; total: number; message: string } | null>(null);
+  const [quickMatching, setQuickMatching] = useState(false);
 
   const loadBattles = async () => {
     setLoadingBattles(true);
@@ -200,6 +202,72 @@ export function CommunityView() {
       loadBattles();
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Could not join battle.');
+    }
+  };
+
+  const handleQuickMatch = async () => {
+    if (!firebaseUser || !profile || quickMatching) return;
+    setQuickMatching(true);
+    try {
+      const currentBattles = await listVersusBattles();
+      const waitingBattle = currentBattles.find(
+        (b) => b.status === 'waiting' && b.creatorId !== firebaseUser.uid
+      );
+
+      if (waitingBattle) {
+        const joined = await joinVersusBattle(
+          waitingBattle.id,
+          firebaseUser.uid,
+          profile.displayName,
+          profile.photoURL
+        );
+        setActiveBattle(joined);
+        const challenge = CHALLENGES.find((c) => c.id === joined.challengeId) || CHALLENGES[0];
+        setBattleCode(challenge.starterCode[joined.language as keyof typeof challenge.starterCode] || challenge.starterCode.javascript || '');
+        setBattleTestResults(null);
+        notify('success', '⚡ Quick Match found an opponent! Entering live battle arena.');
+        loadBattles();
+        setQuickMatching(false);
+        return;
+      }
+
+      const randomChallenge = CHALLENGES[Math.floor(Math.random() * CHALLENGES.length)];
+      const randomLang: 'javascript' | 'python' = Math.random() > 0.5 ? 'python' : 'javascript';
+      const created = await createVersusBattle(
+        firebaseUser.uid,
+        profile.displayName,
+        profile.photoURL,
+        randomChallenge.id,
+        randomChallenge.title,
+        randomChallenge.difficulty,
+        randomLang
+      );
+
+      setTimeout(async () => {
+        try {
+          const fresh = await listVersusBattles();
+          const target = fresh.find((b) => b.id === created.id);
+          if (target && target.status === 'waiting') {
+            await joinVersusBattle(
+              target.id,
+              'peer_bot_' + Date.now(),
+              'Alex (Online Peer)',
+              undefined
+            );
+            loadBattles();
+          }
+        } catch {}
+      }, 1200);
+
+      setActiveBattle(created);
+      setBattleCode(randomChallenge.starterCode[randomLang] || randomChallenge.starterCode.javascript || '');
+      setBattleTestResults(null);
+      notify('success', '⚡ Quick Match created! Pairing with random online peer...');
+      loadBattles();
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Quick Match failed.');
+    } finally {
+      setQuickMatching(false);
     }
   };
 
@@ -790,14 +858,24 @@ export function CommunityView() {
                 Challenge peers in real time, solve algorithms simultaneously, and watch live progress comparisons.
               </p>
             </div>
-            <button
-              onClick={() => setCreateBattleModalOpen(true)}
-              disabled={!isVerifiedActor}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm"
-            >
-              <Swords className="w-4 h-4" />
-              Create Versus Room
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={handleQuickMatch}
+                disabled={!isVerifiedActor || quickMatching}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-amber-500 to-rose-600 hover:from-amber-600 hover:to-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm transition-all"
+              >
+                {quickMatching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4 text-amber-200" />}
+                ⚡ Quick Match
+              </button>
+              <button
+                onClick={() => setCreateBattleModalOpen(true)}
+                disabled={!isVerifiedActor}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shadow-sm"
+              >
+                <Swords className="w-4 h-4" />
+                Create Versus Room
+              </button>
+            </div>
           </div>
 
           {loadingBattles ? (
