@@ -29,6 +29,8 @@ export type NavSection =
   | 'career'
   | 'cloud'
   | 'playground'
+  | 'swarm'
+  | 'mentor'
   | 'profile'
   | 'admin';
 
