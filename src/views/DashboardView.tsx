@@ -176,6 +176,37 @@ export function DashboardView() {
         </div>
       </div>
 
+      {/* Daily Coding Streak / Mission Reminder Banner */}
+      <div className="p-4 rounded-xl border border-amber-500/40 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-rose-500/15 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-500 shrink-0">
+            <Flame className="w-5 h-5 fill-amber-500 animate-pulse" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              Keep Your {profile.streak || 1}-Day Coding Streak Alive! 🔥
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+              You haven't completed today's coding mission yet. Solve today's challenge or complete a checkpoint to maintain your streak.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={() => openChallenge(CHALLENGES[0].id)}
+            className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer shadow-sm transition-colors"
+          >
+            Solve Daily Challenge ⚡
+          </button>
+          <button
+            onClick={() => setActiveView('missions')}
+            className="px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium hover:border-amber-500 cursor-pointer"
+          >
+            Mission Mode
+          </button>
+        </div>
+      </div>
+
       {/* Email verification prompt if unverified */}
       {needsEmailVerification && (
         <div className="p-4 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
