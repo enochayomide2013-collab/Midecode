@@ -8,10 +8,12 @@ import {
   Link2,
   Loader2,
   Mail,
+  MessageSquare,
   Moon,
   Phone,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -671,6 +673,79 @@ export function ProfileView() {
           Your account credentials are hashed with scrypt on the server and your contact phone number is stored privately per user ID.
         </span>
       </div>
+
+      {/* About the Creator Section */}
+      <section className="rounded-2xl border border-blue-500/30 bg-gradient-to-br from-blue-600/15 via-[#0D1322] to-violet-600/15 p-6 sm:p-8 space-y-6 shadow-xl">
+        <div className="flex items-center gap-4">
+          <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-blue-600 via-violet-600 to-rose-600 flex items-center justify-center text-white font-bold text-2xl shadow-lg shrink-0">
+            EA
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              Enoch Ayomide
+              <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-400 text-[10px] uppercase font-mono">
+                Lead Creator &amp; Architect
+              </span>
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              Visionary engineer behind MideoCode · Empowering developers worldwide with immersive AI and coding tools.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/60 space-y-2.5">
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-violet-500" />
+            Inspiration &amp; Vision
+          </h3>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            MideoCode was created to bridge the gap between abstract computer science and hands-on, production-grade software engineering. The inspiration stems from the belief that every developer deserves an all-in-one ecosystem equipped with lightning-fast cloud IDEs, intelligent AI mentorship, live 1v1 Versus battles, peer reviews, and rigorous capstone certifications.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Creator Contact &amp; Direct Channels
+          </h4>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <a
+              href="mailto:Enochayomide2013@gmail.com"
+              className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-blue-500 flex items-center gap-3 transition-colors text-xs"
+            >
+              <Mail className="w-4 h-4 text-blue-500 shrink-0" />
+              <div className="truncate">
+                <div className="text-[10px] text-slate-400 uppercase font-semibold">Email</div>
+                <div className="font-medium text-slate-800 dark:text-slate-200 truncate">Enochayomide2013@gmail.com</div>
+              </div>
+            </a>
+
+            <a
+              href="tel:+2348032813855"
+              className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 flex items-center gap-3 transition-colors text-xs"
+            >
+              <Phone className="w-4 h-4 text-emerald-500 shrink-0" />
+              <div className="truncate">
+                <div className="text-[10px] text-slate-400 uppercase font-semibold">Phone</div>
+                <div className="font-medium text-slate-800 dark:text-slate-200">+234 8032813855</div>
+              </div>
+            </a>
+
+            <a
+              href="https://wa.me/2348160108460"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-emerald-500 flex items-center gap-3 transition-colors text-xs sm:col-span-1"
+            >
+              <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="truncate flex-1">
+                <div className="text-[10px] text-slate-400 uppercase font-semibold">WhatsApp</div>
+                <div className="font-medium text-slate-800 dark:text-slate-200">+234 8160108460</div>
+              </div>
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </a>
+          </div>
+        </div>
+      </section>
 
       {selectedCert && (
         <CertificationModal

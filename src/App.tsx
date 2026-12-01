@@ -46,6 +46,7 @@ import { LandingPage } from './components/LandingPage';
 import { AuthModal } from './components/AuthModal';
 import { OnboardingFlow } from './components/OnboardingFlow';
 import { AdminAccessModal } from './components/AdminAccessModal';
+import { Footer } from './components/Footer';
 import { DashboardView } from './views/DashboardView';
 import { AcademyView } from './views/AcademyView';
 import { MissionsView } from './views/MissionsView';
@@ -859,6 +860,7 @@ function WorkspaceShell() {
         >
           {renderActiveView()}
         </main>
+        {!isFocusModeActive && <Footer />}
       </div>
 
       <AuthModal />
