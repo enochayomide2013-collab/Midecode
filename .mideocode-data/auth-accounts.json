@@ -449,5 +449,17 @@
     "emailVerified": true,
     "createdAt": 1795891885361,
     "updatedAt": 1795891885361
+  },
+  "usr_ae19d47af11b23b23ab25a61": {
+    "uid": "usr_ae19d47af11b23b23ab25a61",
+    "email": "enochayomide2013@gmail.com",
+    "displayName": "Enoch Ayomide (Owner)",
+    "phoneNumber": "+2348032813855",
+    "country": "Nigeria (NG)",
+    "passwordHash": "scrypt:96a39dbc0112fdef2c01306b0c771780:acb8800fc9f8344a02da6609574da77529930ea4d61931ea2c2ba3c6b634ff9940811f36ea75bab98a7c4d21b94d063ac3b75c0f2df9486b7cf765babb3071ed",
+    "role": "admin",
+    "emailVerified": true,
+    "createdAt": 1796163420847,
+    "updatedAt": 1796163420847
   }
 }

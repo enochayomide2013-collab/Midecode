@@ -306,5 +306,12 @@
     "rememberMe": true,
     "createdAt": 1795891885423,
     "expiresAt": 1798483885423
+  },
+  "4e89b45062ce30a79c1ecc80abef271b9ddb7d0c592d9dbfbf4daaed5211f78e": {
+    "tokenHash": "4e89b45062ce30a79c1ecc80abef271b9ddb7d0c592d9dbfbf4daaed5211f78e",
+    "uid": "usr_ae19d47af11b23b23ab25a61",
+    "rememberMe": true,
+    "createdAt": 1796163421002,
+    "expiresAt": 1798755421002
   }
 }
