@@ -628,6 +628,25 @@ export function DashboardView() {
               </div>
             </button>
           </section>
+
+          <section className="rounded-xl border border-blue-500/30 bg-gradient-to-br from-blue-600/10 via-[#0D1322] to-violet-600/10 p-6 space-y-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-violet-600 flex items-center justify-center text-white font-bold text-base shadow-md">
+                EA
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">Enoch Ayomide</h3>
+                <p className="text-[11px] text-blue-500 font-medium">Creator &amp; Lead Software Architect</p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              MideoCode was envisioned and engineered by Enoch Ayomide to empower developers and learners worldwide with a lightning-fast, all-in-one AI coding ecosystem.
+            </p>
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
+              <span>Platform Version 3.5</span>
+              <span className="text-emerald-500 font-medium">Production Ready</span>
+            </div>
+          </section>
         </div>
       </div>
     </div>
