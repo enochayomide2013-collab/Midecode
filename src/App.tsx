@@ -13,14 +13,12 @@ import {
   Cloud,
   Code2,
   Compass,
-  Cpu,
   FileCode2,
   Flag,
   FlaskConical,
   Flame,
   FolderGit2,
   GitBranch,
-  GraduationCap,
   Home,
   LayoutGrid,
   LifeBuoy,
@@ -71,8 +69,6 @@ import { VersionHistoryView } from './views/VersionHistoryView';
 import { CollaborationView } from './views/CollaborationView';
 import { DeveloperInsightsView } from './views/DeveloperInsightsView';
 import { ProjectRescueView } from './views/ProjectRescueView';
-import { SwarmView } from './views/SwarmView';
-import { MentorConnectView } from './views/MentorConnectView';
 import { ACADEMY_COURSES } from './data/academyData';
 import { DOC_ARTICLES } from './data/docsData';
 import { GUIDED_PROJECTS } from './data/projectsData';
@@ -97,8 +93,6 @@ const PRIMARY_NAV: NavItem[] = [
   { id: 'rescue', label: 'Project Rescue AI', icon: LifeBuoy },
   { id: 'architect', label: 'Architect', icon: Compass },
   { id: 'testlab', label: 'TestLab', icon: CheckSquare },
-  { id: 'swarm', label: 'Autonomous Swarm', icon: Cpu },
-  { id: 'mentor', label: 'Mentor Connect', icon: GraduationCap },
   { id: 'versions', label: 'Version History', icon: GitBranch },
   { id: 'collaboration', label: 'Collaboration', icon: Users },
   { id: 'docs', label: 'Mideo Docs', icon: FileCode2 },
@@ -414,10 +408,6 @@ function WorkspaceShell() {
         return <ArchitectView />;
       case 'testlab':
         return <TestLabView />;
-      case 'swarm':
-        return <SwarmView />;
-      case 'mentor':
-        return <MentorConnectView />;
       case 'versions':
         return <VersionHistoryView />;
       case 'collaboration':

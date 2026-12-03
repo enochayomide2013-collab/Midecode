@@ -29,8 +29,6 @@ export type NavSection =
   | 'career'
   | 'cloud'
   | 'playground'
-  | 'swarm'
-  | 'mentor'
   | 'profile'
   | 'admin';
 
@@ -1930,5 +1928,3 @@ export interface UserCertification {
   verificationCode: string;
   createdAt: unknown;
 }
-
-
