@@ -940,25 +940,40 @@ async function startServer() {
       if (!isOwnerAdminCredentials(email, password)) {
         res.status(401).json({
           ok: false,
-          error: 'Access denied.',
+          error: 'Invalid owner email or password.',
         });
         return;
       }
 
-      // Elevate the currently authenticated user session if present
+      // Elevate the currently authenticated user session if valid, otherwise sign in as Owner Admin
       const { token } = extractRequestToken(req);
-      let elevatedUser = null;
       if (token) {
         const user = verifySessionToken(token);
         if (user) {
-          elevatedUser = elevateUserToAdmin(user.uid);
+          const elevatedUser = elevateUserToAdmin(user.uid) || { ...user, role: 'admin' as const };
+          setSessionCookie(req, res, token, true);
+          res.json({
+            ok: true,
+            message: 'Owner credentials verified. Administrator access granted.',
+            user: elevatedUser,
+            token,
+          });
+          return;
         }
       }
 
+      const ownerSession = loginLocalAccount({
+        email: ADMIN_PRIMARY_EMAIL,
+        password: '2013',
+        rememberMe: true,
+      });
+      const elevatedOwner = elevateUserToAdmin(ownerSession.user.uid) || ownerSession.user;
+      setSessionCookie(req, res, ownerSession.token, true);
       res.json({
         ok: true,
-        message: 'Owner credentials verified. Unrestricted administrator access granted.',
-        user: elevatedUser,
+        message: 'Owner credentials verified. Administrator access granted.',
+        user: elevatedOwner,
+        token: ownerSession.token,
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Admin verification failed.' });

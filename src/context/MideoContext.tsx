@@ -863,6 +863,13 @@ export function MideoProvider({ children }: { children: React.ReactNode }) {
   );
 
   const signOutUser = useCallback(async () => {
+    try {
+      sessionStorage.removeItem('mideocode_admin_password_unlocked');
+      sessionStorage.removeItem('mideocode_admin_email_unlocked');
+      sessionStorage.removeItem('mideocode_unrestricted_admin');
+    } catch {
+      // Ignore storage errors cleanly
+    }
     await logoutReal();
     setActiveView('dashboard');
     notify('info', 'Signed out securely.');

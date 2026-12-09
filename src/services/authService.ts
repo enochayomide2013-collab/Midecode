@@ -11,6 +11,7 @@ import {
   browserLogoutSession,
   browserRegisterAccount,
   browserResetPassword,
+  browserVerifyOwnerAdminAccess,
   isLocalFallbackToken,
   shouldFallbackForHttpStatus,
 } from './localBrowserStore';
@@ -207,11 +208,14 @@ export function getCurrentSessionToken(): string | null {
   return memorySessionToken;
 }
 
-export async function bootstrapAuthSession(): Promise<AppUser | null> {
+export async function bootstrapAuthSession(force = false): Promise<AppUser | null> {
+  if (force) {
+    bootstrapPromise = null;
+  }
   if (bootstrapPromise) return bootstrapPromise;
   bootstrapPromise = (async () => {
     const localSession = browserGetSessionUser();
-    if (localSession && isLocalFallbackToken(localSession.token)) {
+    if (localSession && isLocalFallbackToken(localSession.token) && (!memorySessionToken || isLocalFallbackToken(memorySessionToken))) {
       return setSessionState(localSession.user, localSession.token);
     }
 
@@ -628,8 +632,71 @@ export async function resetPasswordWithPhoneReal(
   }
 }
 
+export async function verifyOwnerAdminCredentials(
+  email: string,
+  password: string,
+): Promise<AppUser> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanPass = password.trim();
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'MideoCode',
+    };
+    if (memorySessionToken && !isLocalFallbackToken(memorySessionToken)) {
+      headers.Authorization = `Bearer ${memorySessionToken}`;
+    }
+
+    const res = await fetch('/api/admin/verify-credentials', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
+    });
+
+    const data = await tryReadJson<{
+      ok?: boolean;
+      user?: ServerAuthUserPayload | null;
+      token?: string | null;
+      error?: string;
+    }>(res);
+
+    if (shouldFallbackForHttpStatus(res.status, res.headers.get('content-type'), Boolean(data?.error))) {
+      const localRes = await browserVerifyOwnerAdminAccess(cleanEmail, cleanPass);
+      const localUser = setSessionState(localRes.user, localRes.token);
+      if (!localUser) {
+        throw new AuthServiceError('Unable to initialize admin session.', 'auth/session-init-failed');
+      }
+      return localUser;
+    }
+
+    if (!res.ok || !data?.ok || !data.user || !data.token) {
+      throw new AuthServiceError(
+        data?.error || 'Invalid owner email or password.',
+        'auth/invalid-credential',
+      );
+    }
+
+    browserLogoutSession();
+    const adminUser = setSessionState(data.user, data.token);
+    if (!adminUser) {
+      throw new AuthServiceError('Unable to initialize admin session.', 'auth/session-init-failed');
+    }
+    return adminUser;
+  } catch (err) {
+    if (err instanceof AuthServiceError) throw err;
+    const localRes = await browserVerifyOwnerAdminAccess(cleanEmail, cleanPass);
+    const localUser = setSessionState(localRes.user, localRes.token);
+    if (!localUser) {
+      throw new AuthServiceError('Unable to initialize admin session.', 'auth/session-init-failed');
+    }
+    return localUser;
+  }
+}
+
 export async function refreshAuthUser(_user?: AppUser): Promise<AppUser> {
-  const refreshed = await bootstrapAuthSession();
+  const refreshed = await bootstrapAuthSession(true);
   if (!refreshed) {
     throw new Error('Not signed in.');
   }

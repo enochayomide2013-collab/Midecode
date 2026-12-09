@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldCheck, X, Mail, KeyRound, Loader2, Sparkles } from 'lucide-react';
 import { useMideo } from '../context/MideoContext';
-import { getIdTokenHeader, tryReadJson } from '../services/authService';
+import { verifyOwnerAdminCredentials } from '../services/authService';
 
 interface AdminAccessModalProps {
   isOpen: boolean;
@@ -10,7 +10,7 @@ interface AdminAccessModalProps {
 }
 
 export function AdminAccessModal({ isOpen, onClose, onAccessGranted }: AdminAccessModalProps) {
-  const { refreshUserData, refreshAuthState, notify } = useMideo();
+  const { refreshUserData, notify } = useMideo();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [verifying, setVerifying] = useState(false);
@@ -24,46 +24,23 @@ export function AdminAccessModal({ isOpen, onClose, onAccessGranted }: AdminAcce
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = password.trim();
 
-    if (cleanEmail !== 'enochayomide2013@gmail.com' || cleanPass !== '2013') {
-      setError('Access denied.');
-      return;
-    }
-
     setVerifying(true);
     try {
-      const authHeaders = await getIdTokenHeader();
-      const res = await fetch('/api/admin/verify-credentials', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          email: cleanEmail,
-          password: cleanPass,
-        }),
-      });
-
-      const data = await tryReadJson<{ ok?: boolean; error?: string }>(res);
-
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || 'Access denied.');
-      }
+      await verifyOwnerAdminCredentials(cleanEmail, cleanPass);
 
       sessionStorage.setItem('mideocode_admin_password_unlocked', 'true');
       sessionStorage.setItem('mideocode_admin_email_unlocked', 'enochayomide2013@gmail.com');
       sessionStorage.setItem('mideocode_unrestricted_admin', 'true');
 
-      await Promise.all([refreshAuthState().catch(() => {}), refreshUserData().catch(() => {})]);
+      await refreshUserData().catch(() => {});
 
-      notify('success', 'Owner credentials verified. Unrestricted administrator access unlocked.');
+      notify('success', 'Owner credentials verified. Welcome to the Admin Console.');
       setError(null);
       setEmail('');
       setPassword('');
       onAccessGranted();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Access denied.');
+      setError(err instanceof Error ? err.message : 'Invalid owner email or password.');
     } finally {
       setVerifying(false);
     }

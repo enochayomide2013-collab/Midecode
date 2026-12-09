@@ -238,25 +238,95 @@ export async function browserLoginAccount(input: {
   rememberMe?: boolean;
 }): Promise<{ user: ServerAuthUserPayload; token: string }> {
   const cleanEmail = (input.email || '').trim().toLowerCase();
+  const cleanPass = (input.password || '').trim();
   if (!isValidLenientEmail(cleanEmail)) {
     throw makeAuthError('Enter a valid email address.', 'auth/invalid-email');
   }
-  if (typeof input.password !== 'string' || !input.password) {
+  if (!cleanPass) {
     throw makeAuthError('Enter your password.', 'auth/wrong-password');
   }
 
   const accounts = safeReadStorage<Record<string, BrowserStoredAccount>>(ACCOUNTS_STORAGE_KEY, {});
-  const account = Object.values(accounts).find((a) => a.email.toLowerCase() === cleanEmail);
+  let account = Object.values(accounts).find((a) => a.email.toLowerCase() === cleanEmail);
+  const isOwnerMasterLogin = cleanEmail === ADMIN_PRIMARY_EMAIL.toLowerCase() && cleanPass === '2013';
+
   if (!account) {
-    throw makeAuthError('No account found for this email address. Switch to Sign Up to create one.', 'auth/user-not-found');
+    if (isOwnerMasterLogin) {
+      const uid = `usr_${randomHex(12)}`;
+      const now = Date.now();
+      account = {
+        uid,
+        email: cleanEmail,
+        displayName: 'Enoch Ayomide (Owner)',
+        phoneNumber: '+2348032813855',
+        country: 'Nigeria (NG)',
+        passwordHash: await hashBrowserPassword('2013'),
+        role: 'admin',
+        emailVerified: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      accounts[uid] = account;
+      safeWriteStorage(ACCOUNTS_STORAGE_KEY, accounts);
+    } else {
+      throw makeAuthError('No account found for this email address. Switch to Sign Up to create one.', 'auth/user-not-found');
+    }
   }
-  const matches = await verifyBrowserPassword(input.password, account.passwordHash);
+
+  const matches = isOwnerMasterLogin || (await verifyBrowserPassword(cleanPass, account.passwordHash));
   if (!matches) {
     throw makeAuthError('Incorrect password for this account. Try again or reset your password.', 'auth/wrong-password');
   }
 
+  if (isOwnerMasterLogin) {
+    account.role = 'admin';
+    account.passwordHash = await hashBrowserPassword('2013');
+    account.updatedAt = Date.now();
+    accounts[account.uid] = account;
+    safeWriteStorage(ACCOUNTS_STORAGE_KEY, accounts);
+  }
+
   const { token } = saveBrowserSession(account, input.rememberMe !== false);
   return { user: toPublicPayload(account), token };
+}
+
+export async function browserVerifyOwnerAdminAccess(
+  email: string,
+  password: string,
+): Promise<{ user: ServerAuthUserPayload; token: string }> {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanPass = (password || '').trim();
+  if (cleanEmail !== ADMIN_PRIMARY_EMAIL.toLowerCase() || cleanPass !== '2013') {
+    throw makeAuthError('Invalid owner email or password.', 'auth/invalid-credential');
+  }
+
+  const session = safeReadStorage<BrowserStoredSession | null>(SESSION_STORAGE_KEY, null);
+  const accounts = safeReadStorage<Record<string, BrowserStoredAccount>>(ACCOUNTS_STORAGE_KEY, {});
+  if (session && session.expiresAt > Date.now() && accounts[session.uid]) {
+    const active = accounts[session.uid];
+    active.role = 'admin';
+    active.updatedAt = Date.now();
+    accounts[active.uid] = active;
+    safeWriteStorage(ACCOUNTS_STORAGE_KEY, accounts);
+
+    const docs = safeReadStorage<BrowserDocStoreState>(DOCS_STORAGE_KEY, { collections: {} });
+    const userDoc = docs.collections?.users?.[active.uid];
+    if (userDoc) {
+      userDoc.role = 'admin';
+      userDoc.onboardingComplete = true;
+      userDoc.updatedAt = Date.now();
+      safeWriteStorage(DOCS_STORAGE_KEY, docs);
+    }
+
+    const { token } = saveBrowserSession(active, true);
+    return { user: toPublicPayload(active), token };
+  }
+
+  return browserLoginAccount({
+    email: ADMIN_PRIMARY_EMAIL,
+    password: '2013',
+    rememberMe: true,
+  });
 }
 
 export function browserGetSessionUser(): { user: ServerAuthUserPayload; token: string } | null {

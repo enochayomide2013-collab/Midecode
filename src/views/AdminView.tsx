@@ -32,7 +32,11 @@ import { useMideo } from '../context/MideoContext';
 import { ACADEMY_COURSES } from '../data/academyData';
 import { CHALLENGES } from '../data/challengesData';
 import { AdminMissionStudio } from '../components/missions/AdminMissionStudio';
-import { getCountryInfoFromPhone, getIdTokenHeader, tryReadJson } from '../services/authService';
+import {
+  getCountryInfoFromPhone,
+  tryReadJson,
+  verifyOwnerAdminCredentials,
+} from '../services/authService';
 import {
   adminListReports,
   adminListUsers,
@@ -57,13 +61,14 @@ import type {
 } from '../types/mideocode';
 
 export function AdminView() {
-  const { firebaseUser, profile, capabilities, missions, refreshUserData, refreshAuthState, notify } = useMideo();
+  const { firebaseUser, profile, capabilities, missions, refreshUserData, notify } = useMideo();
 
   const [adminTab, setAdminTab] = useState<'moderation' | 'missions' | 'rescue_ops'>('moderation');
   const [rescueTelemetry, setRescueTelemetry] = useState<RescueAdminTelemetry | null>(null);
   const [loadingRescueTelemetry, setLoadingRescueTelemetry] = useState(false);
   const [adminEmailInput, setAdminEmailInput] = useState('');
   const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [verifyingAccess, setVerifyingAccess] = useState(false);
   const [accessDeniedError, setAccessDeniedError] = useState<string | null>(null);
   const [passwordUnlocked, setPasswordUnlocked] = useState(
     () =>
@@ -99,16 +104,17 @@ export function AdminView() {
   const [sendingAnnouncement, setSendingAnnouncement] = useState(false);
   const [brokenAvatarUids, setBrokenAvatarUids] = useState<Record<string, true>>({});
 
-  const isAuthorizedAdmin = Boolean(
-    (firebaseUser &&
-      (firebaseUser.email?.toLowerCase() === 'enochayomide2013@gmail.com' ||
-        profile?.role === 'admin')) ||
+  const isUnlocked = Boolean(
+    passwordUnlocked ||
+      firebaseUser?.role === 'admin' ||
+      firebaseUser?.email?.toLowerCase() === 'enochayomide2013@gmail.com' ||
+      profile?.role === 'admin' ||
       sessionStorage.getItem('mideocode_unrestricted_admin') === 'true' ||
       sessionStorage.getItem('mideocode_admin_password_unlocked') === 'true',
   );
 
   const loadAdminData = async () => {
-    if (!isAuthorizedAdmin || !passwordUnlocked) {
+    if (!isUnlocked) {
       setLoading(false);
       return;
     }
@@ -130,7 +136,7 @@ export function AdminView() {
   };
 
   const loadRescueTelemetry = async () => {
-    if (!isAuthorizedAdmin || !passwordUnlocked) return;
+    if (!isUnlocked) return;
     setLoadingRescueTelemetry(true);
     try {
       const data = await fetchRescueAdminTelemetry();
@@ -144,13 +150,13 @@ export function AdminView() {
 
   useEffect(() => {
     loadAdminData();
-  }, [isAuthorizedAdmin, passwordUnlocked]);
+  }, [isUnlocked]);
 
   useEffect(() => {
-    if (adminTab === 'rescue_ops' && isAuthorizedAdmin && passwordUnlocked) {
+    if (adminTab === 'rescue_ops' && isUnlocked) {
       loadRescueTelemetry();
     }
-  }, [adminTab, isAuthorizedAdmin, passwordUnlocked]);
+  }, [adminTab, isUnlocked]);
 
   useEffect(() => {
     if (!selectedUser) return;
@@ -204,69 +210,41 @@ export function AdminView() {
     return '—';
   };
 
-  if (!isAuthorizedAdmin) {
-    return (
-      <div className="max-w-lg mx-auto mt-12 p-8 rounded-xl border border-red-300 dark:border-red-900/60 bg-white dark:bg-[#0D1322] text-center space-y-3">
-        <ShieldAlert className="w-8 h-8 text-red-500 mx-auto" />
-        <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-          Administrator Access Restricted
-        </h1>
-        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-          This moderation console is restricted to verified MideoCode administrators and enforced by Firestore security rules.
-        </p>
-      </div>
-    );
-  }
-
   const handleVerifyPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setAccessDeniedError(null);
     const cleanEmail = adminEmailInput.trim().toLowerCase();
     const cleanPass = adminPasswordInput.trim();
 
-    if (cleanEmail !== 'enochayomide2013@gmail.com' || cleanPass !== '2013') {
-      setAccessDeniedError('Access denied.');
-      notify('error', 'Access denied.');
-      return;
-    }
-
+    setVerifyingAccess(true);
     try {
-      const authHeaders = await getIdTokenHeader();
-      const res = await fetch('/api/admin/verify-credentials', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        body: JSON.stringify({ email: cleanEmail, password: cleanPass }),
-      });
-      const data = await tryReadJson<{ ok?: boolean; error?: string }>(res);
-      if (!res.ok || !data?.ok) {
-        setAccessDeniedError(data?.error || 'Access denied.');
-        notify('error', data?.error || 'Access denied.');
-        return;
-      }
+      await verifyOwnerAdminCredentials(cleanEmail, cleanPass);
 
       sessionStorage.setItem('mideocode_admin_password_unlocked', 'true');
       sessionStorage.setItem('mideocode_admin_email_unlocked', 'enochayomide2013@gmail.com');
       sessionStorage.setItem('mideocode_unrestricted_admin', 'true');
 
-      await Promise.all([refreshAuthState().catch(() => {}), refreshUserData().catch(() => {})]);
       setPasswordUnlocked(true);
-      notify('success', 'Owner identity verified. Unrestricted administrator access unlocked.');
-    } catch {
-      setAccessDeniedError('Access denied.');
-      notify('error', 'Access denied.');
+      await refreshUserData().catch(() => {});
+      notify('success', 'Owner identity verified. Welcome to the Admin Console.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid owner email or password.';
+      setAccessDeniedError(msg);
+      notify('error', msg);
+    } finally {
+      setVerifyingAccess(false);
     }
   };
 
-  if (!passwordUnlocked) {
+  if (!isUnlocked) {
     return (
       <div className="max-w-md mx-auto mt-16 p-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] text-center space-y-4 shadow-xl">
         <ShieldCheck className="w-10 h-10 text-amber-500 mx-auto" />
         <h1 className="text-lg font-bold text-slate-900 dark:text-white">
-          Owner Admin Verification Required
+          Admin Console Access
         </h1>
         <p className="text-xs text-slate-600 dark:text-slate-400">
-          Enter the Owner Email and Owner Password to unlock unrestricted administrator access.
+          Enter the Owner Email and Owner Password to enter the Admin Console.
         </p>
         <form onSubmit={handleVerifyPassword} className="space-y-3 pt-2 text-left">
           <div>
@@ -309,9 +287,17 @@ export function AdminView() {
           </div>
           <button
             type="submit"
-            className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shadow transition-colors"
+            disabled={verifyingAccess}
+            className="w-full py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer shadow transition-colors disabled:opacity-50"
           >
-            Unlock Unrestricted Admin Console
+            {verifyingAccess ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Entering Admin Console...
+              </>
+            ) : (
+              'Enter Admin Console'
+            )}
           </button>
         </form>
       </div>

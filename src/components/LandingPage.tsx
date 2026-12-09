@@ -5,7 +5,7 @@ import heroWorkspaceImg from '../assets/images/hero_mideocode_workspace_17950271
 import academySystemsImg from '../assets/images/academy_systems_visual_1795027183898.jpg';
 import projectsBuilderImg from '../assets/images/projects_builder_visual_1795027185442.jpg';
 
-export function LandingPage() {
+export function LandingPage({ onOpenAdminAccess }: { onOpenAdminAccess?: () => void }) {
   const { openAuthModal, theme, toggleTheme } = useMideo();
 
   return (
@@ -244,6 +244,14 @@ export function LandingPage() {
             <button onClick={() => openAuthModal('signin')} className="hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer">
               Sign In
             </button>
+            {onOpenAdminAccess && (
+              <button
+                onClick={onOpenAdminAccess}
+                className="hover:text-slate-900 dark:hover:text-white text-amber-600 dark:text-amber-400 font-medium transition-colors cursor-pointer"
+              >
+                Admin Console
+              </button>
+            )}
           </div>
         </div>
       </footer>

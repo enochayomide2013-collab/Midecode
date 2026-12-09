@@ -174,7 +174,8 @@ function WorkspaceShell() {
 
   const isAdminUser = Boolean(
     (firebaseUser &&
-      (firebaseUser.email?.toLowerCase() === 'enochayomide2013@gmail.com' ||
+      (firebaseUser.role === 'admin' ||
+        firebaseUser.email?.toLowerCase() === 'enochayomide2013@gmail.com' ||
         profile?.role === 'admin')) ||
       sessionStorage.getItem('mideocode_unrestricted_admin') === 'true' ||
       sessionStorage.getItem('mideocode_admin_password_unlocked') === 'true',
@@ -326,10 +327,54 @@ function WorkspaceShell() {
   }
 
   if (!firebaseUser) {
+    if (activeView === 'admin') {
+      return (
+        <div className="min-h-screen bg-slate-50 dark:bg-[#070B14] text-slate-900 dark:text-slate-100 flex flex-col">
+          <header className="h-14 px-6 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-[#0B101D]/90 backdrop-blur-md flex items-center justify-between">
+            <button
+              onClick={() => setActiveView('dashboard')}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+            >
+              <MideoLogo variant="mark" heightClass="h-7" />
+              <span>Back to MideoCode</span>
+            </button>
+            <button
+              onClick={toggleTheme}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title="Toggle theme"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </header>
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+            <AdminView />
+          </main>
+          <AuthModal />
+          <AdminAccessModal
+            isOpen={adminAccessModalOpen}
+            onClose={() => setAdminAccessModalOpen(false)}
+            onAccessGranted={() => {
+              setAdminAccessModalOpen(false);
+              setActiveView('admin');
+            }}
+          />
+          <ToastStack />
+        </div>
+      );
+    }
+
     return (
       <>
-        <LandingPage />
+        <LandingPage onOpenAdminAccess={() => setAdminAccessModalOpen(true)} />
         <AuthModal />
+        <AdminAccessModal
+          isOpen={adminAccessModalOpen}
+          onClose={() => setAdminAccessModalOpen(false)}
+          onAccessGranted={() => {
+            setAdminAccessModalOpen(false);
+            setActiveView('admin');
+          }}
+        />
         <ToastStack />
       </>
     );
@@ -366,7 +411,7 @@ function WorkspaceShell() {
     );
   }
 
-  if (!profile.onboardingComplete) {
+  if (!profile.onboardingComplete && activeView !== 'admin' && !isAdminUser) {
     return (
       <>
         <OnboardingFlow />
@@ -549,7 +594,13 @@ function WorkspaceShell() {
 
         <div className="p-2 border-t border-slate-200 dark:border-slate-800/80 space-y-0.5">
           <button
-            onClick={() => setAdminAccessModalOpen(true)}
+            onClick={() => {
+              if (isAdminUser) {
+                setActiveView('admin');
+              } else {
+                setAdminAccessModalOpen(true);
+              }
+            }}
             title="Admin Console"
             className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
               activeView === 'admin'
@@ -664,7 +715,11 @@ function WorkspaceShell() {
               <button
                 onClick={() => {
                   setMobileNavOpen(false);
-                  setAdminAccessModalOpen(true);
+                  if (isAdminUser) {
+                    setActiveView('admin');
+                  } else {
+                    setAdminAccessModalOpen(true);
+                  }
                 }}
                 className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-amber-500 cursor-pointer"
               >

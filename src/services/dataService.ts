@@ -231,6 +231,11 @@ export async function loadOrCreateUserProfile(firebaseUser: User): Promise<UserP
         (safePhone ? getCountryInfoFromPhone(safePhone)?.name || '' : '');
       const safeCountry = rawCountry ? truncateToUtf8Bytes(rawCountry, 80) : '';
 
+      const isOwnerOrAdmin = Boolean(
+        firebaseUser.role === 'admin' ||
+          firebaseUser.email?.trim().toLowerCase() === 'enochayomide2013@gmail.com',
+      );
+
       if (!resolvedProfile) {
         const newProfile: Record<string, unknown> = {
           uid: firebaseUser.uid,
@@ -239,12 +244,12 @@ export async function loadOrCreateUserProfile(firebaseUser: User): Promise<UserP
           preferredLanguages: ['JavaScript', 'HTML/CSS'],
           learningGoals: ['Build real-world projects'],
           interests: ['Web Development'],
-          onboardingComplete: false,
+          onboardingComplete: isOwnerOrAdmin,
           xp: 0,
           level: 1,
           streak: 1,
           lastActivityDate: getTodayKey(),
-          role: 'member',
+          role: isOwnerOrAdmin ? 'admin' : 'member',
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -258,6 +263,14 @@ export async function loadOrCreateUserProfile(firebaseUser: User): Promise<UserP
         resolvedProfile = createdSnap.data() as UserProfile;
       } else {
         const patch: Record<string, unknown> = {};
+        if (isOwnerOrAdmin) {
+          if (resolvedProfile.role !== 'admin') {
+            patch.role = 'admin';
+          }
+          if (!resolvedProfile.onboardingComplete) {
+            patch.onboardingComplete = true;
+          }
+        }
         if (pendingName) {
           const safePending = truncateToUtf8Bytes(pendingName.trim(), 80);
           if (safePending && resolvedProfile.displayName !== safePending) {

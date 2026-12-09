@@ -226,6 +226,7 @@ export function AdminMissionStudio() {
     try {
       const headers = await getIdTokenHeader();
       const res = await fetch(`/api/admin/missions/eval-config/${encodeURIComponent(mission.id)}`, {
+        credentials: 'same-origin',
         headers,
       });
       const cfg = res.ok ? await tryReadJson<MissionServerEvalConfig>(res) : null;
@@ -342,6 +343,7 @@ export function AdminMissionStudio() {
       const headers = await getIdTokenHeader();
       await fetch(`/api/admin/missions/eval-config/${encodeURIComponent(mission.id)}`, {
         method: 'DELETE',
+        credentials: 'same-origin',
         headers,
       }).catch(() => {});
       await refreshMissions();

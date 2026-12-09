@@ -456,10 +456,10 @@
     "displayName": "Enoch Ayomide (Owner)",
     "phoneNumber": "+2348032813855",
     "country": "Nigeria (NG)",
-    "passwordHash": "scrypt:96a39dbc0112fdef2c01306b0c771780:acb8800fc9f8344a02da6609574da77529930ea4d61931ea2c2ba3c6b634ff9940811f36ea75bab98a7c4d21b94d063ac3b75c0f2df9486b7cf765babb3071ed",
+    "passwordHash": "scrypt:3df651589ba5fe6d416d134017350769:3331e586b158ab262173c2db9e544c1ac2c14f5d5d5b403cbefec68c9e9f7b317cdd00f20cac4345e81db7bb928cea2cafa90cfd4f6d90c5743e87052e9563b6",
     "role": "admin",
     "emailVerified": true,
     "createdAt": 1796163420847,
-    "updatedAt": 1796163420847
+    "updatedAt": 1796802450259
   }
 }

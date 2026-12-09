@@ -562,6 +562,7 @@ export function elevateUserToAdmin(uid: string): PublicAuthUser | null {
     const userDoc = storeCache.collections['users'][uid];
     if (userDoc) {
       userDoc.role = 'admin';
+      userDoc.onboardingComplete = true;
       userDoc.updatedAt = Date.now();
       saveStore();
     }
